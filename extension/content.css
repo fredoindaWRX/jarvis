@@ -1,0 +1,8 @@
+/* The sentence Jarvis is reading, and the word he is on. */
+::highlight(jarvis-sentence) {
+  background-color: rgba(70, 160, 255, 0.28);
+}
+::highlight(jarvis-word) {
+  background-color: #ffd84d;
+  color: #111;
+}
