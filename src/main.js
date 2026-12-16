@@ -6,6 +6,7 @@ const http = require('http');
 const { spawn, execFile } = require('child_process');
 const agent = require('./agent');
 const fallback = require('./local4b');
+const { skipsContextImage } = require('./localAgent');
 const hands = require('./hands');
 const tools = require('./tools');
 const teach = require('./teach');
@@ -53,12 +54,18 @@ const settingsFile = () => path.join(userDir(), 'settings.json');
 const memoryFile = () => path.join(userDir(), 'memory.md');
 const voiceDir = () => path.join(userDir(), 'voice');
 const localHistory = [];
+let moveSaveTimer = null;
 let settings = { preferLocal:false, enableFallback: true, watch: false, includeScreen: true, speak: true, wakeWord: isWindows, openAtLogin: isWindows, paused: false, sessionId: null, anchor: null, alwaysAllow: [] };
 
 function loadSettings() {
   if (fs.existsSync(settingsFile())) settings = profile.parseSettings(settings, JSON.parse(fs.readFileSync(settingsFile(), 'utf8')));
 }
 function saveSettings() {
+  // A preference change or shutdown also persists any pending window position.
+  if (moveSaveTimer !== null) {
+    clearTimeout(moveSaveTimer);
+    moveSaveTimer = null;
+  }
   try { profile.save(settingsFile(), settings); } catch (err) { emit({type: 'error', message: 'Could not save settings. ' + err.message}); }
 }
 function setSetting(key, value) {
@@ -244,6 +251,7 @@ let teachTimer = null;
 
 function startTeaching() {
   if (settings.paused || recorder.active || lesson || busy) return;
+  watchController?.abort();
   stopSpeech();
   emit({ type: 'quiet' });
   applyState('orb');
@@ -311,12 +319,11 @@ async function sendChat(text) {
   abortController = new AbortController();
   try {
     turnDisplayId=screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id ?? null;
-    let imageJpeg = null;
-    if (settings.includeScreen && !settings.paused) {
-      const shot = await captureScreen(turnDisplayId).catch(() => null);
-      if (shot && !shot.isEmpty()) imageJpeg = shot.toJPEG(72);
-    }
+    // Skip unused context for exact local checks or a fresh approved capture.
+    const attachScreen = settings.includeScreen && !settings.paused && !(settings.preferLocal && skipsContextImage(text));
+    const shot = attachScreen ? await captureScreen(turnDisplayId).catch(() => null) : null;
     ensureActive();
+    const imageJpeg = shot && !shot.isEmpty() ? shot.toJPEG(72) : null;
     const run = (sessionId) => agent.chat({
       preferLocal:settings.preferLocal, paused:settings.paused, localHistory,
       text, imageJpeg, sessionId, enableFallback: settings.enableFallback, memoryFile: memoryFile(), alwaysAllow: settings.alwaysAllow, askPermission, abortController,
@@ -348,31 +355,39 @@ async function sendChat(text) {
 
 // ---------- watch mode ----------
 async function watchTick() {
-  if (watchController || !settings.watch || settings.paused || busy || recorder.active || lesson) return;
+  if (watchController || !settings.watch || settings.paused || busy || recorder.active || lesson || settingUp || listening) return;
   if (powerMonitor.getSystemIdleTime() > 120) return; // nobody at the keyboard
   watchController = new AbortController();
+  let analyzed = null;
   try {
     const shot = await captureScreen();
     if (watchController.signal.aborted || busy || recorder.active) return;
     if (!shot || shot.isEmpty()) return;
     const print = fingerprint(shot);
     if (difference(print, lastGlance) < 3) return; // screen looks the same as last time
-    lastGlance = print;
+    analyzed = print;
     const suggestion = await agent.glance({ preferLocal:settings.preferLocal,enableFallback:settings.enableFallback,imageJpeg: shot.toJPEG(70), memoryFile: memoryFile(), recent: recentSuggestions, abortController: watchController });
-    if (!suggestion || watchController.signal.aborted || busy || recorder.active || !settings.watch || settings.paused) return;
+    if (watchController.signal.aborted || busy || recorder.active || !settings.watch || settings.paused) return;
     signInWarned = false;
+    if (!suggestion) return;
     recentSuggestions.push(suggestion);
     if (recentSuggestions.length > 6) recentSuggestions.shift();
     if (state === 'orb') applyState('toast');
     emit({ type: 'suggestion', text: suggestion });
   } catch (err) {
+    if (watchController.signal.aborted) return;
     // A failed glance is never shown as a suggestion; sign-in trouble is reported once.
     if (err && err.signIn && !signInWarned) {
       signInWarned = true;
       emit({ type: 'error', message: 'Watch mode is waiting: Raiku is not signed in to Claude. Open a terminal, run "claude auth login", sign in, and it will carry on by itself.' });
     }
-    if (!watchController.signal.aborted) console.error('watch:', err);
-  } finally { watchController = null; }
+    console.error('watch:', err);
+  } finally {
+    // Retry interrupted work next time, but avoid retrying a failed service
+    // every minute while the screen stays the same.
+    if (analyzed && !watchController.signal.aborted) lastGlance = analyzed;
+    watchController = null;
+  }
 }
 
 // ---------- voice ----------
@@ -422,6 +437,7 @@ function startVoice(manual = false) {
   const valid = () => generation === voiceGeneration && !settings.paused;
   const status = (state, message) => {
     listening = state === 'listening' || state === 'transcribing';
+    if (listening) watchController?.abort();
     emit({type: 'voice', status: state, message});
   };
   function onLine(line) {
@@ -686,6 +702,7 @@ async function setupFallback() {
     '\n\nQwen uses the screen when enabled. Each proposed tool action asks for permission. Cancel setup from the menu.',
     buttons:[existing?'Test model':'Set up','Cancel'],cancelId:1,defaultId:0});
   if (response !== 0 || settingUp) return;
+  watchController?.abort();
   const controller = settingUp = new AbortController();
   const progress = label => { setupLabel=label; buildTray(); };
   try {
@@ -767,11 +784,14 @@ ipcMain.on('window:state', (_e, next) => {
 });
 ipcMain.on('teach:toggle', () => { if (recorder.active) stopTeaching(false); else startTeaching(); });
 ipcMain.on('window:move', (_e, x, y) => {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
   const [w, h] = win.getSize();
   win.setPosition(Math.round(x), Math.round(y));
   anchor = { right: Math.round(x) + w, bottom: Math.round(y) + h };
   settings.anchor = anchor;
-  saveSettings();
+  // Keep dragging responsive without a synchronous write and rename per frame.
+  if (moveSaveTimer !== null) clearTimeout(moveSaveTimer);
+  moveSaveTimer = setTimeout(saveSettings, 200);
 });
 ipcMain.on('voice:listen', listen);
 ipcMain.on('speech:say', (_e, text) => say(text));
@@ -789,6 +809,7 @@ app.on('second-instance', () => { if (win) applyState('panel', true); });
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', () => {
   quitting=true;
+  if (moveSaveTimer !== null) saveSettings();
   settingUp?.abort();
   globalShortcut.unregisterAll();
   stopVoice();

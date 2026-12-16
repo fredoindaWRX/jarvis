@@ -27,6 +27,18 @@ const system = [
 
 const short = (s,n) => String(s||'').length<=n ? String(s||'') : String(s).slice(0,n)+' [truncated]';
 const clean = s => s.replaceAll('<|','< |').replaceAll('<__media__>','< __media__ >');
+function recentChat(turns=[]) {
+  // Keep the latest follow-up context intact when older messages fill the budget.
+  const keep=[];
+  let remaining=1800-2; // array brackets
+  for(let i=turns.length-1;i>=0;i--){
+    const item=JSON.stringify(turns[i]);
+    if(item.length>remaining)break;
+    keep.unshift(item);
+    remaining-=item.length+1;
+  }
+  return '['+keep.join(',')+']';
+}
 function catalogue(defs) {
   return defs.map(d=>{
     const shape=z.toJSONSchema(z.strictObject(d.shape)).properties;
@@ -36,19 +48,20 @@ function catalogue(defs) {
 }
 // Require an actual tool result on clear imperative requests. Never use a
 // model-generated instruction or a previous message to make this choice.
+const requestText=text=>text.trim().replace(/^(?:(?:hey )?raiku[, ]+|please |(?:can|could|would) you )+/i,'');
 function handIntent(text){
-  const t=text.trim().replace(/^(?:(?:hey )?raiku[, ]+|please |(?:can|could|would) you )+/i,'');
+  const t=requestText(text);
   if(/^(?:click|double[ -]?click|right[ -]?click)\b/i.test(t))return 'click';
   if(/^scroll\b/i.test(t))return 'scroll';
   if(/^press\b/i.test(t))return 'press_key';
   if(/^type\s+(?:into|on|the words|["'])/i.test(t))return 'type_text';
 }
 function requestedTool(text,hasImage) {
-  const t=text.trim().replace(/^(?:(?:hey )?raiku[, ]+|please |(?:can|could|would) you )+/i,'');
+  const t=requestText(text);
   const explicit=/^(?:use|call|run)\s+(?:the\s+)?(WebSearch|WebFetch|Read|Grep|Glob|Edit|Write|screenshot|watch_video|start_teaching|run_command)\b/i.exec(t);
   if(explicit)return explicit[1];
-  if(/^(?:(?:take|capture|get|grab|show me) (?:a |the |my )?(?:screen ?shot|screen capture)|screenshot\b)/i.test(t))return 'screenshot';
-  if(!hasImage&&/^(?:what(?:'s| is) on (?:my |the )?screen|(?:check|look at|read|inspect|describe|show me) (?:my |the )?screen)/i.test(t))return 'screenshot';
+  if(/^(?:(?:take|capture|get|grab|show me) (?:a |the |my )?(?:screen ?shot|screen capture)|screenshot)\b/i.test(t))return 'screenshot';
+  if(!hasImage&&/^(?:what(?:'s| is) on (?:my |the )?screen|(?:check|look at|read|inspect|describe|show me) (?:my |the )?screen)\b/i.test(t))return 'screenshot';
   if(handIntent(t)||/^(?:open (?:my |the )?(?:browser|start menu|calculator|notepad))/i.test(t))return 'screenshot';
   if(/^(?:read|check|open|show me|look at) (?:my |the |your )?(?:memory\b|file\b|["']?(?:[A-Z]:[\\/]|\/))/i.test(t))return 'Read';
   if(/^(?:search (?:the )?(?:web|internet|online)|look up (?:online|on the web))\b/i.test(t))return 'WebSearch';
@@ -56,6 +69,32 @@ function requestedTool(text,hasImage) {
   if(/^(?:watch me\b|start teaching\b|let me show you\b)/i.test(t))return 'start_teaching';
   if(/^(?:run |check )(?:git (?:status|diff|log)|(?:node|python|git) --version|pwd\b|ls\b|dir\b)/i.test(t))return 'run_command';
   if(/^(?:watch|transcribe|analyze)\b.*\.(mp4|webm|mov|m4a|mp3|wav)\b/is.test(t))return 'watch_video';
+}
+// No shell parsing. These are exact, standalone requests for an existing
+// local tool. Multi-part prompts still go through the structured planner.
+function directRequest(text) {
+  const t=requestText(text);
+  if (/^(?:start teaching|watch me(?: do this)?|let me show you)[.!?]*$/i.test(t)) {
+    return {tool:'start_teaching',args:{}};
+  }
+  const version=/^(?:run|check) (node|git|python) --version[.!?]*$/i.exec(t);
+  if(version) return {tool:'run_command',args:{program:version[1].toLowerCase(),args:['--version']}};
+}
+// A context image would be discarded before the first desktop action.
+// Pass hasImage=true so questions answerable from that image still receive it.
+function skipsContextImage(text) {
+  return requestedTool(text,true)?.toLowerCase()==='screenshot' || !!directRequest(text);
+}
+function defaultCapture(text) {
+  const t=requestText(text);
+  // Leave display selection and tool arguments to the structured planner.
+  if(/\d|[{}=]|\b(?:monitors?|displays?|screens|secondary|primary|other|second|third|external|projector)\b/i.test(t))return false;
+  if(handIntent(t))return !/\bscreen\b/i.test(t);
+  if(/^(?:what(?:'s| is) on|check|look at|read|inspect|describe|show me) (?:my |the )?screen[?!.]*$/i.test(t))return true;
+  const shot=/^(?:(?:take|capture|get|grab|show me) (?:a |the |my )?(?:screen ?shot|screen capture)|(?:use |call |run )?(?:the )?screenshot(?: tool)?)\b/i.exec(t);
+  if(!shot)return false;
+  const rest=t.slice(shot[0].length).trim();
+  return !/\bscreen\b/i.test(rest)&&/^(?:$|[.!?,]|(?:now|please|and|then)\b)/i.test(rest);
 }
 function schema(defs,forced) {
   if(forced) {
@@ -113,24 +152,37 @@ async function run(args,{generate=structured,extra}={}) {
   }
   const tools=new Map(defs.map(d=>[d.name,d]));
   const info='System: '+process.platform+', home '+os.homedir()+'.\nMemory file: '+memoryFile+'. Learned tasks: '+short(JSON.stringify(learned?.list||[]),900);
-  const prior=short(JSON.stringify(args.localHistory||[]),1800);
+  const prior=recentChat(args.localHistory||[]);
+  const progress=text=>emit({type:'activity',text});
   const history=[];
   let images=imageJpeg&&!args.paused?[imageJpeg]:[], view=false, previous='', corrections=0, bounds;
+  let requested=requestedTool(text,images.length>0);
+  const direct=directRequest(text);
+  let fullCatalogue;
   for(let step=0;step<=MAX_STEPS;step++){
     signal.throwIfAborted();
-    const requested=step===0 ? requestedTool(text,images.length>0) :
-      (step===1&&view&&previous.startsWith('screenshot')?handIntent(text):null);
     const forced=requested&&defs.find(d=>d.name.toLowerCase()===requested.toLowerCase());
-    const active=forced?[forced]:(step===MAX_STEPS?[]:defs);
-    const prompt=[
-      info,active.length?'Available tools:\n'+catalogue(active):'No further tools. Answer now. State what remains incomplete.',
-      'Earlier local chat (context only): '+prior,
-      'Current request: '+JSON.stringify(text),
-      'Actions and results in this turn: '+(history.join('\n').slice(-7500)||'none'),
-      images.length?'Attached pictures: '+images.length+'. '+(view?'Last desktop tool view.':'Visual context only. Take a screenshot before desktop input.'):'No attached image.',
-      forced?'You must call '+forced.name+' now. Return {"tool":"'+forced.name+'","args":{...}}. Use the exact values from this request.':'Output one JSON object now.'
-    ].join('\n');
-    const raw=await generate({signal,dir,text:clean(prompt),images,system,format:schema(active,forced)});
+    let raw;
+    const exact=step===0 && direct && forced?.name===direct.tool;
+    if(exact){
+      raw=direct;
+    }else if(step===0 && forced?.name==='screenshot' && defaultCapture(text)){
+      // No arguments to infer. This proposal still uses the same validation,
+      // one-use permission, cancellation and step limit as model proposals.
+      raw={tool:'screenshot',args:{}};
+    }else{
+      const active=step===MAX_STEPS?[]:defs;
+      const listing=forced?catalogue([forced]):active.length?(fullCatalogue??=catalogue(active)):'';
+      const prompt=[
+        info,listing?'Available tools:\n'+listing:'No further tools. Answer now. State what remains incomplete.',
+        'Earlier local chat (context only): '+prior,
+        'Current request: '+JSON.stringify(text),
+        'Actions and results in this turn: '+(history.join('\n').slice(-7500)||'none'),
+        images.length?'Attached pictures: '+images.length+'. '+(view?'Last desktop tool view.':'Visual context only. Take a screenshot before desktop input.'):'No attached image.',
+        forced?'You must call '+forced.name+' now. Return {"tool":"'+forced.name+'","args":{...}}. Use the exact values from this request.':'Output one JSON object now.'
+      ].join('\n');
+      raw=await generate({signal,dir,text:clean(prompt),images,system,format:schema(active,forced),progress});
+    }
     signal.throwIfAborted();
     const proposal=response.safeParse(raw);
     if(!proposal.success)throw Error('Invalid local tool response. I stopped before acting.');
@@ -156,7 +208,10 @@ async function run(args,{generate=structured,extra}={}) {
     }
     const signature=tool+JSON.stringify(data);
     if(signature===previous && tool!=='screenshot')return 'I stopped before repeating '+tool+'. Check the last result before continuing.';
-    const preview=def.preview?def.preview(data):JSON.stringify(data,null,2);
+    const preview=def.preview?def.preview(data):
+      tool==='screenshot' && data.screen==null?'Capture the current display once for local Qwen to inspect.':
+      tool==='start_teaching'?'Record screen images and clicks for a lesson. Say Raiku or click the bolt to finish.':
+      JSON.stringify(data,null,2);
     const choice=await askPermission('local:'+tool,preview,target);
     signal.throwIfAborted();
     if(choice!=='allow')return 'Stopped. I did not run '+tool+'.';
@@ -167,6 +222,10 @@ async function run(args,{generate=structured,extra}={}) {
     signal.throwIfAborted();
     const out=output(result);
     if(result.isError)return tool+' failed. '+short(out.text,800);
+    if(exact && tool==='run_command')return out.text || 'No version was returned.';
+    // Only a successful tool can satisfy an explicit request. A malformed
+    // proposal must retry the same tool, even after the first screenshot.
+    requested=forced?.name==='screenshot'?handIntent(text):null;
     if(tool==='start_teaching')return 'Go ahead. Say Raiku or click the bolt when you finish.';
     view=(tool==='screenshot'||def.kind==='hands')&&out.images.length>0;
     if((tool==='screenshot'||def.kind==='hands')&&!view)throw Error('Missing post-action screenshot. Stopped before any further input.');
@@ -179,4 +238,4 @@ async function run(args,{generate=structured,extra}={}) {
   }
   throw Error('Local step limit reached.');
 }
-module.exports={run,sample,answer};
+module.exports={run,sample,answer,skipsContextImage};

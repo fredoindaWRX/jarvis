@@ -83,8 +83,21 @@ async function panel(preferLocal = false) {
     const card = nodes.messages.children.at(-1);
     return { card, click: a => card.listeners.click({ target: { dataset: { a } } }) };
   }
-  return { emit, request, changes, replies, images, toggle: nodes['t-local'] };
+  return { emit, request, changes, replies, images, toggle: nodes['t-local'], status: nodes.status, messages: nodes.messages };
 }
+
+test('local progress uses only the live status line and clears when the turn stops', async () => {
+  const { emit, status, messages } = await panel(true);
+  emit({type:'busy', busy:true});
+  for (const text of ['Checking Qwen3.5 4B…', 'Checking vision adapter…', 'Qwen 4B · Reading images…']) {
+    emit({type:'activity', text});
+    assert.equal(status.textContent, text);
+    assert.equal(messages.children.length, 0);
+  }
+  emit({type:'busy', busy:false});
+  emit({type:'activity', text:'Late progress'});
+  assert.equal(status.textContent, 'Standing by');
+});
 
 test('Local follows preferLocal on startup and after changes from the tray', async () => {
   const { emit, toggle, changes } = await panel(true);

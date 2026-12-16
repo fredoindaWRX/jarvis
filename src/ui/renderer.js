@@ -394,6 +394,10 @@ window.jarvis.onEvent((ev) => {
       break;
     case 'user': add('user', ev.text); break;
     case 'text': add('jarvis', null, renderMarkdown(ev.text)); speak(ev.text); break;
+    case 'activity':
+      // Transient model stages belong in the status line, not in chat history.
+      if (busy) { activity = ev.text; renderControls(); }
+      break;
     case 'tool':
       add('note', ev.summary ? `${ev.tool} · ${ev.summary}` : ev.tool);
       activity = `Using ${ev.tool}…`;

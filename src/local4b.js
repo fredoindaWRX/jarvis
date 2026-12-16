@@ -18,7 +18,7 @@ const MODEL_DIR = dir => path.join(dir, 'models');
 const modelFile = dir => path.join(MODEL_DIR(dir), GGUF);
 const endpoint = 'http://127.0.0.1:11434/api/';
 const setupHint = 'Open the Raiku tray menu and choose Set up local 4B.';
-const checked = new Map();
+const integrity = require('./modelIntegrity');
 
 function findRuntime() {
   const name = process.platform === 'win32' ? 'llama-completion.exe' : 'llama-completion';
@@ -35,22 +35,26 @@ function findRuntime() {
   if (override && path.isAbsolute(override)) choices.unshift(override);
   return choices.find(p=>{try {fs.accessSync(p,fs.constants.X_OK);return fs.statSync(p).isFile();} catch {return false;}});
 }
-async function verifyModel(file, signal, digest=DIGEST) {
-  signal.throwIfAborted();
-  const stat = await fs.promises.lstat(file);
-  const key = [file,stat.size,stat.mtimeMs,stat.ctimeMs].join('|');
-  if (checked.get(digest) === key) return;
-  if (!stat.isFile()) throw Error('Expected a local GGUF file.');
-  const hash = crypto.createHash('sha256');
-  for await (const chunk of fs.createReadStream(file,{signal})) hash.update(chunk);
-  if (hash.digest('hex') !== digest) throw Error('The local 4B model failed verification. Move it out of the models folder and run setup again.');
-  checked.set(digest,key);
+function verifyModel(file, signal, digest=DIGEST, progress) {
+  return integrity.verify(file,signal,digest,()=>progress?.(digest===VISION_HASH?'Checking vision adapter…':'Checking Qwen3.5 4B…'));
+}
+
+// Used only for skipping a long cloud retry. An untested installation still
+// gets normal fallback if Claude fails, including the full verification step.
+function hasVerifiedVision(dir) {
+  if (!integrity.isVerified(modelFile(dir),DIGEST) || !integrity.isVerified(visionFile(dir),VISION_HASH)) return false;
+  const exe=findRuntime();
+  if (!exe) return false;
+  try {
+    fs.accessSync(visionRuntime(exe),fs.constants.X_OK);
+    return fs.statSync(visionRuntime(exe)).isFile();
+  } catch { return false; }
 }
 
 async function download(dir, signal, progress, request=fetch, vision=false) {
   const dest=vision ? visionFile(dir) : modelFile(dir);
   const digest=vision ? VISION_HASH : DIGEST;
-  if(fs.existsSync(dest)) return verifyModel(dest,signal,digest);
+  if(fs.existsSync(dest)) return verifyModel(dest,signal,digest,progress);
   await fs.promises.mkdir(MODEL_DIR(dir),{recursive:true});
   const tmp=dest+'.'+crypto.randomUUID()+'.part';
   const response=await request(vision ? new URL(VISION,SOURCE).href : SOURCE,{signal});
@@ -176,21 +180,23 @@ async function localChat({text,dir,signal},{runtime=findRuntime(),request=fetch,
 }
 
 // The caller only supplies structured requests. This layer never dispatches actions.
-async function structured({text,system,images=[],format,signal,dir},{runtime=findRuntime(),request=fetch,execute}={}) {
+async function structured({text,system,images=[],format,signal,dir,progress},{runtime=findRuntime(),request=fetch,execute}={}) {
   signal.throwIfAborted();
   if (images.length>4 || images.some(b=>!Buffer.isBuffer(b)||!b.length||b.length>12e6)) throw Error('Invalid local image batch.');
   const deadline=AbortSignal.any([signal,AbortSignal.timeout(135000)]);
   const file=modelFile(dir);
+  const generating=()=>progress?.(images.length?'Qwen 4B · Reading images…':'Qwen 4B · Thinking…');
   let result;
   if(runtime && fs.existsSync(file)){
-    await verifyModel(file,deadline);
     const projector=visionFile(dir);
-    if(images.length){
-      if(!fs.existsSync(projector)||!fs.existsSync(visionRuntime(runtime))) throw Error('Local vision needs llama-mtmd-cli and the Qwen vision adapter. '+setupHint);
-      await verifyModel(projector,deadline,VISION_HASH);
-    }
+    if(images.length && (!fs.existsSync(projector)||!fs.existsSync(visionRuntime(runtime)))) throw Error('Local vision needs llama-mtmd-cli and the Qwen vision adapter. '+setupHint);
+    await verifyModel(file,deadline,DIGEST,progress);
+    if(images.length) await verifyModel(projector,deadline,VISION_HASH,progress);
+    deadline.throwIfAborted();
+    generating();
     result=await nativeChat(runtime,file,text,deadline,execute,{system,images,format,projector});
   }else{
+    generating();
     const user={role:'user',content:text};
     if(images.length)user.images=images.map(b=>b.toString('base64'));
     const data=await ollama('chat',{model:MODEL,stream:false,think:false,keep_alive:'3m',format,
@@ -202,4 +208,4 @@ async function structured({text,system,images=[],format,signal,dir},{runtime=fin
   signal.throwIfAborted();
   try {return JSON.parse(result);}catch {throw Error('Qwen did not return a complete response. Try a shorter request.');}
 }
-module.exports={localChat,structured,setup,findRuntime,modelFile,visionFile,visionRuntime,nativeChat,download,MODEL,DIGEST,VISION_HASH};
+module.exports={localChat,structured,setup,findRuntime,modelFile,visionFile,visionRuntime,nativeChat,download,hasVerifiedVision,MODEL,DIGEST,VISION_HASH};

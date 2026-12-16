@@ -23,6 +23,34 @@ test('AudioWorklet preserves every sample across uneven render blocks', () => {
   assert.deepEqual(frames.flat(), Array.from(audio));
 });
 
+test('packaged microphone fallback uses local frames and releases the track on exit', async () => {
+  let ended = false, ready, leave;
+  const node = { connect() {} };
+  const events = [];
+  const stream = { getAudioTracks: () => [{}], getTracks: () => [{ stop: () => { ended = true; } }] };
+  vm.runInNewContext(fs.readFileSync(require.resolve('../src/voice-ui/preload.js'), 'utf8'), {
+    require: () => ({ ipcRenderer: { send: (event, data) => events.push([event, Array.from(data)]) } }),
+    window: { addEventListener(name, fn) { if (name === 'pagehide') leave = fn; else ready = fn; } },
+    navigator: { mediaDevices: { getUserMedia: async () => stream } },
+    AudioContext: class {
+      createMediaStreamSource() { return { connect: next => next }; }
+      createScriptProcessor() { return node; }
+      async resume() {}
+      close() {}
+    },
+  });
+  ready();
+  await new Promise(resolve => setImmediate(resolve));
+  for (let i = 0; i < 2; i++) node.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(2048).fill(i) } });
+  assert.equal(events.length, 2);
+  assert.equal(events[0][0], 'mic:frame');
+  assert.equal(events[1][1].length, 1600);
+  assert.equal(events[1][1][447], 0);
+  assert.equal(events[1][1][448], 1);
+  leave();
+  assert.ok(ended);
+});
+
 function simulated(t, recognize) {
   const events = [], mics = [];
   const voice = startPortableVoice({ reply: false, onLine: line => events.push(line) }, {

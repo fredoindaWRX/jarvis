@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const os = require('node:os');
 const path = require('node:path');
 const z = require('zod');
-const { run } = require('../src/localAgent');
+const { run, skipsContextImage } = require('../src/localAgent');
 
 // Everything below is synthetic. No Electron import, model, clipboard, filesystem,
 // desktop, permission UI or network access is needed to exercise the dispatcher.
@@ -75,11 +75,13 @@ function simulate(t, proposals, options = {}) {
     },
     ...options.args,
   };
-  const extra = [fake('Read', { file_path: z.string() }, 'read')];
+  const extra = [fake('Read', { file_path: z.string() }, 'read'),
+    fake('run_command', { program:z.string(), args:z.array(z.string()) }, 'command')];
   async function generate(prompt) {
     assert.equal(prompt.signal.aborted, false);
     assert.ok(prompts.length < proposals.length, 'unexpected generation after an invalid or terminal proposal');
     prompts.push(prompt);
+    if (options.progress) prompt.progress(options.progress);
     if (options.abortAt === 'generation') controller.abort();
     return proposals[prompts.length - 1];
   }
@@ -88,12 +90,12 @@ function simulate(t, proposals, options = {}) {
 }
 
 test('all four input tools require individual approval and use the previous result’s new desktop frame', async t => {
-  const steps = [call('screenshot', { screen: 1 }), ...gestures];
-  const r = simulate(t, [...steps, done], { args: { text: 'Click the field, type Sample, press Tab and scroll.' } });
+  const steps = [shot, ...gestures];
+  const r = simulate(t, [...gestures, done], { args: { text: 'Click the field, type Sample, press Tab and scroll.' } });
   assert.equal(await r.start(), done.answer);
   assert.deepEqual(r.executed, steps);
   assert.deepEqual(names(r.approvals), names(steps).map(name => 'local:' + name));
-  assert.deepEqual(pictures(r.prompts), [[], ['view-1'], ['view-2'], ['view-3'], ['view-4'], ['view-5']]);
+  assert.deepEqual(pictures(r.prompts), [['view-1'], ['view-2'], ['view-3'], ['view-4'], ['view-5']]);
   assert.match(r.approvals[2].preview, /Sample/);
   assert.match(r.approvals[3].preview, /tab/);
 });
@@ -143,11 +145,11 @@ test('click and scroll require verified screen dimensions before asking for appr
 
 test('explicit desktop requests cannot skip the requested action or use a substitute', async t => {
   for (const text of ['Click the sample field.', 'Type "Sample".', 'Press Tab.', 'Scroll down.']) {
-    const r = simulate(t, [shot, done], { args: { text } });
+    const r = simulate(t, [done], { args: { text } });
     await assert.rejects(r.start(), /requested|tool/i);
     assert.deepEqual(r.executed, [shot]);
   }
-  const r = simulate(t, [shot, gestures[1]], { args: { text: 'Click the sample field.' } });
+  const r = simulate(t, [gestures[1]], { args: { text: 'Click the sample field.' } });
   await assert.rejects(r.start(), /requested|tool/i);
   assert.deepEqual(r.executed, [shot]);
 });
@@ -187,10 +189,33 @@ test('missing post-action view stops the turn before the next input', async t =>
 });
 
 test('start_teaching requires approval and ends generation immediately', async t => {
-  const r = simulate(t, [call('start_teaching')], { args: { text: 'Watch me do this.' } });
+  const r = simulate(t, [], { args: { text: 'Watch me do this.' } });
   assert.match(await r.start(), /Raiku|teach|watch/i);
   assert.deepEqual(names(r.approvals), ['local:start_teaching']);
   assert.deepEqual(names(r.executed), ['start_teaching']);
+  assert.match(r.approvals[0].preview,/screen images and clicks/);
+});
+
+test('standalone version checks return actual approved output without inference and never parse extra commands', async t => {
+  const results={run_command:{content:[words('v26.7.0')]}};
+  for(const text of ['Run node --version.', 'Raiku, please check Node --version']){
+    const r=simulate(t,[],{args:{text},results});
+    assert.equal(await r.start(),'v26.7.0');
+    assert.deepEqual(names(r.approvals),['local:run_command']);
+    assert.deepEqual(r.executed,[call('run_command',{program:'node',args:['--version']})]);
+    const denied=simulate(t,[],{args:{text},choices:['deny'],results});
+    assert.match(await denied.start(),/Stopped/);
+    assert.deepEqual(denied.executed,[]);
+    const paused=simulate(t,[done],{args:{text,paused:true}});
+    await paused.start();
+    assert.deepEqual(paused.approvals,[]);
+  }
+  for(const text of ['Run git --version && dir', 'Run python --version in my folder', 'Run node --version and explain it']){
+    assert.equal(skipsContextImage(text),false);
+    const r=simulate(t,[done],{args:{text}});
+    await assert.rejects(r.start(),/requested tool/i);
+    assert.deepEqual(r.approvals,[]);
+  }
 });
 
 test('declining screen capture, video inspection or teaching sends no data to the next model step', async t => {
@@ -275,10 +300,90 @@ test('a failed screenshot cannot be reported as successful or followed by an act
   assert.deepEqual(r.executed, [shot]);
 });
 
-test('an explicit screenshot request cannot be fulfilled with an invented answer', async t => {
-  const r = simulate(t, [done], { args: { text: 'Take a screenshot.' } });
+test('a default screenshot goes straight to approval, then the model sees the approved image once', async t => {
+  for(const text of ['Take a screenshot.', 'Raiku, please take a screenshot and tell me the name at the top left.', 'Screenshot', 'Grab a screen shot!']){
+    assert.equal(skipsContextImage(text), true);
+    const r = simulate(t, [done], { args: { text, imageJpeg: Buffer.from('old') }, progress:'Checking model' });
+    assert.equal(await r.start(), done.answer);
+    assert.deepEqual(r.executed, [shot]);
+    assert.deepEqual(names(r.approvals), ['local:screenshot']);
+    assert.match(r.approvals[0].preview, /current display.*local Qwen/i);
+    assert.deepEqual(r.events.at(-1), { type:'activity', text:'Checking model' });
+    assert.deepEqual(pictures(r.prompts), [['view-1']]);
+    assert.match(r.prompts[0].text, /"completed":"screenshot"/);
+  }
+});
+
+test('denied, paused or cancelled direct captures cannot send a screen or run a tool', async t => {
+  const args = { text:'Take a screenshot.', imageJpeg:Buffer.from('old') };
+  const denied = simulate(t, [], { args, choices:['deny'] });
+  assert.match(await denied.start(), /stopped/i);
+  assert.deepEqual(denied.executed, []);
+  assert.deepEqual(denied.prompts, []);
+  const paused = simulate(t, [done], { args:{...args, paused:true} });
+  await paused.start();
+  assert.deepEqual(paused.approvals, []);
+  assert.deepEqual(pictures(paused.prompts), [[]]);
+  const aborted = simulate(t, [], { args, abortAt:'permission' });
+  await assert.rejects(aborted.start(), { name:'AbortError' });
+  assert.deepEqual(aborted.executed, []);
+  assert.deepEqual(aborted.prompts, []);
+});
+
+test('screen context can answer a question but cannot replace an approved screenshot for gestures', async t => {
+  const text = "What's on my screen?";
+  assert.equal(skipsContextImage(text), false);
+  const withContext = simulate(t, [done], { args:{text, imageJpeg:Buffer.from('old')} });
+  await withContext.start();
+  assert.deepEqual(withContext.approvals, []);
+  assert.deepEqual(pictures(withContext.prompts), [['old']]);
+  const noContext = simulate(t, [done], { args:{text} });
+  await noContext.start();
+  assert.deepEqual(noContext.executed, [shot]);
+  assert.deepEqual(pictures(noContext.prompts), [['view-1']]);
+  assert.equal(skipsContextImage('Click OK.'), true);
+  assert.equal(skipsContextImage('Describe my screenshot file.'), false);
+});
+
+test('display selection retains the model planner, screen number, approval and required gesture', async t => {
+  const display = call('screenshot', { screen: 2 });
+  for(const text of ['Take a screenshot of screen 2.', 'Screenshot #2', 'Take a screenshot on my other monitor.', 'Click the field on my secondary display.']){
+    const steps = text.startsWith('Click') ? [display, gestures[0]] : [display];
+    const r = simulate(t, [...steps, done], { args: { text } });
+    assert.equal(await r.start(), done.answer);
+    assert.equal(r.prompts[0].format.properties.tool.const, 'screenshot');
+    assert.deepEqual(r.executed, steps);
+    assert.deepEqual(JSON.parse(r.approvals[0].preview), { screen:2 });
+  }
+  const r = simulate(t, [done], { args:{text:'Take a screenshot of screen 2.'} });
   await assert.rejects(r.start(), /requested|screenshot|tool/i);
   assert.deepEqual(r.executed, []);
+});
+
+test('a malformed forced proposal never opens the retry to a different tool or invented success', async t => {
+  for(const attempt of [done, gestures[1]]){
+    const r = simulate(t, [call('click', { x:42 }), attempt], {args:{text:'Click Save.'}});
+    await assert.rejects(r.start(), /requested tool/i);
+    assert.deepEqual(r.executed, [shot]);
+    assert.deepEqual(r.prompts.map(p=>p.format.properties.tool.const), ['click','click']);
+  }
+  const display=call('screenshot', { screen:2 });
+  const r = simulate(t, [call('screenshot', { screen:'two' }), display, gestures[0], done],
+    {args:{text:'Click Save on display 2.'}});
+  await r.start();
+  assert.deepEqual(r.executed, [display, gestures[0]]);
+  assert.deepEqual(r.prompts.slice(0,3).map(p=>p.format.properties.tool.const), ['screenshot','screenshot','click']);
+});
+
+test('long local histories keep the most recent complete turns without changing the original history', async t => {
+  const localHistory = [
+    {user:'first', answer:'a'.repeat(600)}, {user:'second', answer:'b'.repeat(600)}, {user:'last',answer:'c'.repeat(600)}
+  ];
+  const r = simulate(t, [done], {args:{localHistory}});
+  await r.start();
+  const earlier = r.prompts[0].text.split('\n').find(line=>line.startsWith('Earlier local chat'));
+  assert.equal(localHistory.length, 3);
+  assert.deepEqual(JSON.parse(earlier.slice(earlier.indexOf('['))), localHistory.slice(1));
 });
 
 test('consecutive identical inputs cannot replay automatically', async t => {

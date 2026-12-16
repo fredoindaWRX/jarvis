@@ -27,7 +27,11 @@ app.whenReady().then(async()=>{
   const sent = new Promise(resolve=>ipcMain.once('chat:send',(_,text)=>resolve(text)));
   await run("document.getElementById('input').value='Local smoke test';document.getElementById('send').click()");
   assert.equal(await sent,'Local smoke test');
+  assert.equal(await run("document.querySelectorAll('.orb svg, .spark').length > 0 && [...document.querySelectorAll('.orb svg, .spark')].every(el=>getComputedStyle(el).animationName==='none')"),true);
   await send({type:'busy',busy:true});
+  await send({type:'activity',text:'Checking vision adapter…'});
+  assert.equal(await run("document.getElementById('status').textContent"),'Checking vision adapter…');
+  assert.equal(await run("document.getElementById('messages').textContent.includes('Checking vision')"),false);
   await send({type:'permission',tool:'hands',summary:'type test text',id:1});
   const denied = new Promise(resolve=>ipcMain.once('permission:reply',(_,id,answer)=>resolve([id, answer])));
   await run("document.querySelector('[data-a=deny]').click()");

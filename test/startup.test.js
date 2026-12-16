@@ -11,7 +11,7 @@ const src = process.env.RAIKU_TEST_SRC || path.join(__dirname,'..','src');
 const loader = createRequire(path.join(src,'main.js'));
 
 // Exercise startup, preferences, chat and pause with no desktop, internet, or account.
-async function boot(t, platform) {
+async function boot(t, platform, configure = () => {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(),'raiku-start-'));
   const user = path.join(root,'Raiku');
   const old = path.join(root,'Jarvis');
@@ -47,6 +47,8 @@ async function boot(t, platform) {
       loadFile(file){assert.ok(fs.existsSync(file));}
       isVisible(){return true;} isDestroyed(){return false;}
       setAlwaysOnTop(){} setContentProtection(){assert.notEqual(platform,'linux');}
+      getSize(){return [this.bounds.width,this.bounds.height];}
+      setPosition(x,y){Object.assign(this.bounds,{x,y});}
       setBounds(b){this.bounds=b;} show(){} focus(){} blur(){} setIgnoreMouseEvents(){}
     }
   };
@@ -76,9 +78,14 @@ async function boot(t, platform) {
     'http':{createServer:()=>({on(){},listen(){}})},
     'child_process':{spawn(){throw Error('Unexpected external process');}},
   };
+  const timers = new Set();
+  const interval = {};
+  configure(mock);
   const fn=compileFunction(fs.readFileSync(path.join(src,'main.js'),'utf8'),
-    ['require','__dirname','process','setTimeout','setInterval']);
-  fn(name=>mock[name]??loader(name),src,{platform,resourcesPath:root},()=>0,()=>0);
+    ['require','__dirname','process','setTimeout','setInterval','clearTimeout']);
+  fn(name=>mock[name]??loader(name),src,{platform,resourcesPath:root},
+    cb=>{const id={cb};timers.add(id);return id;},
+    cb=>{interval[cb.name]=cb;}, id=>timers.delete(id));
   await tick();
   t.after(()=>{ app.emit('will-quit'); fs.rmSync(root,{recursive:true,force:true}); });
   assert.deepEqual(dialogs,[]);
@@ -88,7 +95,7 @@ async function boot(t, platform) {
   assert.equal(window.opts.webPreferences.nodeIntegration,false);
   const pause = value => menu.find(item=>item.label?.startsWith('Pause')).click({checked:value});
   const send = (name,...args)=>ipc.emit(name,{},...args);
-  return {history,login,shortcuts,window,events,pause,send,user,settings:handlers['settings:get'],
+  return {history,login,shortcuts,window,events,pause,send,user,timers,interval,app,settings:handlers['settings:get'],
      counts:()=>({portable,stopped,calls,ownHands,stopHands}),menu};
 }
 
@@ -139,6 +146,132 @@ test('a stopped handoff cannot leave Esc registered or start the next task with 
   await tick();
   assert.equal(state.counts().ownHands,1);
   assert.equal(state.settings().alwaysAllow.length,0);
+});
+
+function syntheticDisplay(mock, counts) {
+  const {electron}=mock;
+  const size={width:1280,height:720};
+  const display={...electron.screen.getPrimaryDisplay(),bounds:{x:0,y:0},size,id:1,scaleFactor:1};
+  electron.screen.getAllDisplays=()=>[display];
+  electron.screen.getDisplayNearestPoint=()=>display;
+  electron.powerMonitor={getSystemIdleTime:()=>0};
+  electron.desktopCapturer={async getSources(){
+    counts.captures++;
+    return [{display_id:'1',thumbnail:{
+      getSize:()=>size, isEmpty:()=>false, resize(){return this;}, toBitmap:()=>Buffer.from([1,2,3]),
+      toJPEG(){ counts.encodes++; return Buffer.from('test image'); }
+    }}];
+  }};
+}
+
+test('direct Local skips the unsolicited image when a fresh screenshot tool will be requested',async t=>{
+  const counts={captures:0,encodes:0};
+  const state=await boot(t,'win32',mock=>syntheticDisplay(mock,counts));
+  state.send('settings:set','includeScreen',true);
+  state.send('settings:set','preferLocal',true);
+  for(const text of ['Take a screenshot','Click the search button','Take a screenshot of display 2','Start teaching','Run node --version']){
+    state.send('chat:send',text);
+    await tick();
+    assert.equal(state.history.at(-1).imageJpeg,null);
+  }
+  assert.deepEqual(counts,{captures:0,encodes:0});
+  state.send('chat:send',"What's on my screen?");
+  await tick();
+  assert.equal(state.history.at(-1).imageJpeg.toString(),'test image');
+  state.send('settings:set','preferLocal',false);
+  state.send('chat:send','Take a screenshot');
+  await tick();
+  assert.equal(state.history.at(-1).imageJpeg.toString(),'test image');
+  assert.deepEqual(counts,{captures:2,encodes:2});
+});
+
+test('stopping a chat during capture prevents encoding and model work',async t=>{
+  const counts={captures:0,encodes:0};
+  const state=await boot(t,'linux',mock=>syntheticDisplay(mock,counts));
+  state.send('settings:set','includeScreen',true);
+  state.send('chat:send','What do you see?');
+  state.send('chat:stop');
+  await tick();
+  assert.deepEqual(counts,{captures:1,encodes:0});
+  assert.equal(state.history.length,0);
+});
+
+test('Teach interrupts a Watch analysis and the next tick can retry the same frame once',async t=>{
+  const counts={captures:0,encodes:0};
+  let calls=0, active=false, signal;
+  const state=await boot(t,'linux',mock=>{
+    syntheticDisplay(mock,counts);
+    mock['./teach']={recorder:()=>({get active(){return active;},start(){active=true;},cancel(){active=false;}})};
+    mock['./agent'].glance=async arg=>{
+      if(++calls>1) return '';
+      signal=arg.abortController.signal;
+      await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+      return 'Stale suggestion';
+    };
+  });
+  state.send('settings:set','watch',true);
+  const pending=state.interval.watchTick();
+  await tick();
+  state.send('teach:toggle');
+  assert.equal(signal.aborted,true);
+  await pending;
+  await state.interval.watchTick();
+  assert.equal(counts.captures,1);
+  assert.equal(state.events.some(e=>e.type==='suggestion'),false);
+  state.pause(true);
+  state.pause(false);
+  await state.interval.watchTick();
+  await state.interval.watchTick();
+  assert.equal(calls,2);
+  assert.deepEqual(counts,{captures:3,encodes:2});
+});
+
+test('Watch yields while listening or setting up the model',async t=>{
+  const counts={captures:0,encodes:0};
+  let voice;
+  const state=await boot(t,'linux',mock=>{
+    syntheticDisplay(mock,counts);
+    mock['./portable-voice']={startPortableVoice({onLine}){voice=onLine;return {setWake(){},stop(){}};}};
+    mock.electron.dialog.showMessageBox=async()=>({response:0});
+    mock['./local4b']={
+      findRuntime:()=>null,
+      setup:({signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))
+    };
+    mock['./agent'].glance=async()=>'';
+  });
+  state.send('settings:set','watch',true);
+  voice('LISTENING');
+  await state.interval.watchTick();
+  voice('NONE');
+  const toggle=state.menu.find(i=>i.label==='Set up local 4B').click;
+  const setup=toggle();
+  await tick();
+  await state.interval.watchTick();
+  assert.equal(counts.captures,0);
+  await toggle();
+  await setup;
+  await state.interval.watchTick();
+  assert.equal(counts.captures,1);
+});
+
+test('dragging coalesces profile writes and flushes the final position on settings changes and exit',async t=>{
+  const saves=[];
+  const state=await boot(t,'linux',mock=>{
+    mock['./profile']={...loader('./profile'),save:(_,s)=>saves.push({...s.anchor})};
+  });
+  for(let i=0;i<120;i++)state.send('window:move',i,i+1);
+  assert.equal(saves.length,0);
+  assert.equal(state.window.bounds.x,119);
+  assert.equal(state.timers.size,1);
+  for(const timer of state.timers)timer.cb();
+  assert.deepEqual(saves,[{right:215,bottom:216}]);
+  state.send('window:move',20,30);
+  state.send('settings:set','watch',true);
+  assert.equal(state.timers.size,0);
+  state.send('window:move',50,60);
+  state.app.quit();
+  assert.equal(state.timers.size,0);
+  assert.deepEqual(saves.slice(1),[{right:116,bottom:126},{right:146,bottom:156}]);
 });
 
 test('transport failures do not replay the task, but missing sessions resume with fresh context',async t=>{

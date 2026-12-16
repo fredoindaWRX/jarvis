@@ -2,7 +2,7 @@
   <img src="docs/raiku.svg" width="100%" alt="Raiku desktop assistant. Voice, chat and desktop control.">
 </p>
 <p align="center">
-  <img src="docs/platforms.svg" width="94%" alt="Raiku 1.2.0 · Windows x64 installer · macOS DMG target · Linux AppImage target">
+  <img src="docs/platforms.svg" width="94%" alt="Raiku 1.2.1 · Windows x64 installer · macOS DMG target · Linux AppImage target">
 </p>
 <p align="center">
   <a href="#quick-start"><b>Quick start</b></a> &nbsp; · &nbsp;
@@ -13,6 +13,13 @@
 
 **Raiku** (RYE-koo) is the desktop assistant formerly called Jarvis. Ask about an error on your screen, find a moment in a recording, or show Raiku a task you want to repeat. Claude handles the main conversation. When Claude is unavailable, **Qwen3.5 4B** can use your screen and request tools. Turn on **Local** to go straight to Qwen.
 
+## Faster local tools in 1.2.1
+
+- **Screenshots** go straight to the approval card when the request clearly uses the current display. Qwen reads the approved image once. You can still ask for another monitor.
+- **Quick checks** such as `Run node --version`, `Check git --version`, and `Run python --version` show the exact operation for approval and return the program's output. These checks and **Start teaching** can begin without loading Qwen.
+- **Automatic fallback** can skip a Claude retry of five seconds or longer for a rate limit or server outage. Raiku first checks that both native model files have already passed verification and that Claude hasn't started work.
+- **Desktop** keeps the bolt still while idle and saves the final window position after a drag. Watch yields during dictation, teaching, and local model setup. The status line shows when Raiku is checking model files or reading images.
+
 ## Quick start
 
 <img align="right" width="252" src="docs/panel.png" alt="Raiku chat window with Watch, Screen, Voice, Wake, Local and Teach controls">
@@ -20,7 +27,7 @@
 **Upgrading from Jarvis on Windows**
 
 1. Quit Jarvis or the previous Raiku from its tray menu. Keep the old profile in place.
-2. Extract the Windows x64 ZIP and open `Raiku-Setup-1.2.0.exe`. If you have the source checkout, [build the installer](#build-from-source) first.
+2. Extract the Windows x64 ZIP and open `Raiku-Setup-1.2.1.exe`. If you have the source checkout, [build the installer](#build-from-source) first.
 3. Choose **Install**, then **Open Raiku**. Press <kbd>Alt</kbd> + <kbd>J</kbd> to show or hide the panel.
 4. Check **Watch**, **Screen**, **Voice**, **Wake**, and **Local**. Raiku imports your existing settings, memory, and learned tasks on first launch.
 5. Right-click the floating bolt or the tray icon and select **Set up local 4B** while online. Wait for the setup test to finish. If the model and adapter are already installed, select **Test model**.
@@ -109,7 +116,7 @@ A local English system voice can read replies without Piper. Page reading requir
 
 The standard Windows build uses NSIS. If the compiler fails after electron-builder has produced the x64 archive, run `node scripts/windows/build-setup.js` to create an alternate per-user .NET Framework installer. Its `--verify` option tests extraction and file hashes without installing.
 
-The alternate setup is unsigned. It uses Windows tar.exe, needs about 1.6 GB free to install, and creates shortcuts to `%LOCALAPPDATA%\Programs\Raiku\1.2.0\Raiku.exe`. The optional local model needs additional disk space. Keep Jarvis closed while Raiku runs because they share a shortcut and a reader port.
+The alternate setup is unsigned. It uses Windows tar.exe, needs about 1.6 GB free to install, and creates shortcuts to `%LOCALAPPDATA%\Programs\Raiku\1.2.1\Raiku.exe`. The optional local model needs additional disk space. Keep Jarvis closed while Raiku runs because they share a shortcut and a reader port.
 
 To return to the old app after a side-by-side installation, turn off **Start with Windows**, quit Raiku and reopen Jarvis. The alternate setup keeps application files separate from your profile. You can remove its versioned folder and Raiku shortcuts after quitting.
 
@@ -133,5 +140,7 @@ The old `Desktop/INVENTIONS/Jarvis/release` folder is also checked. Legacy Jarvi
 ## Verification
 
 Run `npm test` for the automated suite. On a graphical desktop, run `npx --no-install electron scripts/ui-smoke.js` to check the renderer and preload without sending a chat request.
+
+With the native model and vision adapter installed, run `node scripts/bench-local.js` to measure local fallback. To use a different profile, pass its folder as the first argument. The test simulates a Claude quota limit and supplies the sample panel image from this repository. It checks the answer and reports the median time to request approval and to answer across three runs. It never captures your desktop or contacts Claude.
 
 Windows checks covered the packaged app, local Qwen3.5 4B on llama.cpp b13084, a test image, a temporary memory file and a simulated Claude quota failure. The preview and approval flow were tested in an isolated renderer. Input actions, live web responses, microphone capture and video decoding still require end-to-end checks. Native macOS and Linux packages and Ollama remain unverified.

@@ -27,6 +27,8 @@ svg { pointer-events: none; }
 @keyframes glow { 50% { filter: drop-shadow(0 0 9px var(--glow)); } }
 @keyframes spark { 0%, 5%, 9%, 100% { opacity: 0; } 2%, 7% { opacity: 1; } }
 
+/* Keep the always-on bolt static between tasks. Watch still has its indicator. */
+body:not(.busy):not(.listening):not(.teaching) :is(.orb svg, .spark) { animation: none; }
 body.busy .orb svg { animation-duration: 0.8s; }
 body.busy .spark { animation-duration: 0.9s; }
 body.busy .spark:nth-of-type(2) { animation-delay: 0.3s; }
