@@ -19,10 +19,22 @@ const jobs = new Map();
 ipcMain.on('media:done', (_e, id, result) => {
   const job = jobs.get(id);
   if (!job || !worker || _e.sender !== worker.webContents) return;
-  clearTimeout(job.timer);
-  jobs.delete(id);
   if (result && result.error) job.reject(new Error(result.error)); else job.resolve(result);
 });
+
+// A queued request may be stopped while another turn still owns the decoder.
+// Only the active watchNow() closes its worker.
+async function waitFor(promise, signal) {
+  if (!signal) return promise;
+  let cancel;
+  const stopped = new Promise((_, reject) => {
+    cancel = () => reject(signal.reason);
+    if (signal.aborted) cancel();
+    else signal.addEventListener('abort', cancel, { once: true });
+  });
+  try { return await Promise.race([promise, stopped]); }
+  finally { signal.removeEventListener('abort', cancel); }
+}
 
 async function getWorker() {
   if (worker && !worker.isDestroyed()) return worker;
@@ -33,14 +45,22 @@ async function getWorker() {
   await worker.loadFile(path.join(__dirname, 'media', 'worker.html'));
   return worker;
 }
-async function run(kind, params) {
-  const win = await getWorker();
+async function run(kind, params, signal) {
+  signal?.throwIfAborted();
+  const win = await waitFor(getWorker(), signal);
+  signal?.throwIfAborted();
   const id = ++jobSeq;
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { jobs.delete(id); reject(new Error('Timed out decoding the recording.')); }, 120000);
-    jobs.set(id, { resolve, reject, timer });
-    win.webContents.send('media:job', { id, kind, ...params });
-  });
+  let timer;
+  try {
+    return await waitFor(new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('Timed out decoding the recording.')), 120000);
+      jobs.set(id, { resolve, reject });
+      win.webContents.send('media:job', { id, kind, ...params });
+    }), signal);
+  } finally {
+    clearTimeout(timer);
+    jobs.delete(id);
+  }
 }
 function closeWorker() {
   if (worker && !worker.isDestroyed()) worker.destroy();
@@ -53,13 +73,15 @@ const clock = (s) => {
   return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(sec).padStart(2, '0');
 };
 
-function whisper(wavFile) {
+function whisper(wavFile, signal) {
+  signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const exe = localEngine(whisperDir(), 'whisper-cli');
     const model = path.join(whisperDir(), 'ggml-small.en-q5_1.bin');
     if (!exe || !fs.existsSync(model)) return reject(new Error('The speech recogniser is missing from this copy of Raiku.'));
     const threads = String(Math.max(2, Math.min(12, os.cpus().length - 2)));
-    execFile(exe, ['-m', model, '-f', wavFile, '-l', 'en', '-t', threads, '-np'], { cwd: whisperDir(), windowsHide: true, timeout: 45 * 60_000, maxBuffer: 64 * 1024 * 1024 }, (err, stdout) => {
+    execFile(exe, ['-m', model, '-f', wavFile, '-l', 'en', '-t', threads, '-np'], { signal, cwd: whisperDir(), windowsHide: true, timeout: 45 * 60_000, maxBuffer: 64 * 1024 * 1024 }, (err, stdout) => {
+      if (signal?.aborted) return reject(signal.reason);
       if (err) return reject(new Error('The speech recogniser failed on this recording.'));
       const lines = [];
       for (const raw of String(stdout).split(/\r?\n/)) {
@@ -80,11 +102,12 @@ function whisper(wavFile) {
  */
 let queue = Promise.resolve();
 function watch(args) { // one recording at a time
-  const next = queue.then(() => watchNow(args));
-  queue = next.catch(() => {});
+  const next = waitFor(queue, args.signal).then(() => watchNow(args));
+  queue = Promise.allSettled([queue, next]).then(() => {});
   return next;
 }
-async function watchNow({ file, start, end, frames = 16, note = () => {} }) {
+async function watchNow({ file, start, end, frames = 16, note = () => {}, signal }) {
+  signal?.throwIfAborted();
   file = path.resolve(String(file));
   let stat;
   try { stat = fs.statSync(file); } catch { throw new Error('There is no file at ' + file); }
@@ -92,7 +115,8 @@ async function watchNow({ file, start, end, frames = 16, note = () => {} }) {
   if (stat.size > MAX_BYTES) throw new Error('That recording is larger than 1.5 GB, which is more than I can take in at once.');
   const url = pathToFileURL(file).href;
   try {
-    const info = await run('info', { url });
+    const info = await run('info', { url }, signal);
+    signal?.throwIfAborted();
     const duration = Number.isFinite(info.duration) ? info.duration : 0;
     const from = Math.min(Math.max(0, Number(start) || 0), duration);
     const to = Math.min(end == null ? duration : Math.max(from, Number(end) || 0), duration);
@@ -105,11 +129,17 @@ async function watchNow({ file, start, end, frames = 16, note = () => {} }) {
       transcript = JSON.parse(fs.readFileSync(cached, 'utf8'));
     } else {
       note('Listening to the recording (' + clock(duration) + ' long)' + (duration > 240 ? '; this one will take a few minutes…' : '…'));
-      const { wav } = await run('audio', { url });
+      const { wav } = await run('audio', { url }, signal);
+      signal?.throwIfAborted();
       if (wav) {
         const wavFile = path.join(cacheDir(), key + '.wav');
-        fs.writeFileSync(wavFile, Buffer.from(wav.buffer, wav.byteOffset, wav.byteLength));
-        try { transcript = await whisper(wavFile); } finally { fs.rm(wavFile, { force: true }, () => {}); }
+        try {
+          fs.writeFileSync(wavFile, Buffer.from(wav.buffer, wav.byteOffset, wav.byteLength));
+          transcript = await whisper(wavFile, signal);
+        } finally {
+          await fs.promises.rm(wavFile, { force: true });
+        }
+        signal?.throwIfAborted();
         fs.writeFileSync(cached, JSON.stringify(transcript));
       }
     }
@@ -120,8 +150,9 @@ async function watchNow({ file, start, end, frames = 16, note = () => {} }) {
       note('Looking at the picture…');
       const span = to - from;
       const times = Array.from({ length: count }, (_, i) => from + span * (i + 0.5) / count);
-      stills = (await run('frames', { url, times, width: span <= 90 ? 1280 : 800 })).frames;
+      stills = (await run('frames', { url, times, width: span <= 90 ? 1280 : 800 }, signal)).frames;
     }
+    signal?.throwIfAborted();
     return {
       duration, from, to, hasPicture: !!info.width,
       transcript: transcript ? transcript.filter((l) => l.t >= from - 1 && l.t <= to + 1) : null,

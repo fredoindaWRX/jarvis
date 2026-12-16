@@ -4,7 +4,7 @@ contextBridge.exposeInMainWorld('jarvis', {
   send: (text) => ipcRenderer.send('chat:send', text),
   stop: () => ipcRenderer.send('chat:stop'),
   newChat: () => ipcRenderer.send('chat:new'),
-  permissionReply: (id, answer) => ipcRenderer.send('permission:reply', id, answer),
+  permissionReply: (id, answer, point) => ipcRenderer.send('permission:reply', id, answer, point),
   setState: (state) => ipcRenderer.send('window:state', state),
   moveTo: (x, y) => ipcRenderer.send('window:move', x, y),
   listen: () => ipcRenderer.send('voice:listen'),

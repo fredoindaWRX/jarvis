@@ -64,7 +64,7 @@ body[data-state="panel"] #orb { display: none; }
 .window-actions button { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; }
 .window-actions button:enabled:hover { color: var(--cyan); background: rgba(95, 216, 255, 0.1); }
 .window-actions svg, .send-icon { width: 18px; height: 18px; stroke: currentColor; stroke-width: 1.8; fill: none; stroke-linecap: round; stroke-linejoin: round; }
-.tools { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; padding: 0 14px 12px; border-bottom: 1px solid var(--line); }
+.tools { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px; padding: 0 14px 12px; border-bottom: 1px solid var(--line); }
 .tool { min-height: 30px; font-size: 11px; letter-spacing: 0.35px; text-transform: uppercase; font-weight: 600; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); }
 .tool.on { color: #04121c; background: var(--cyan); border-color: var(--cyan); }
 .tool:enabled:hover { border-color: var(--cyan); }
@@ -92,6 +92,13 @@ body[data-state="panel"] #orb { display: none; }
 .permit { align-self: stretch; border: 1px solid var(--warn); border-radius: 12px; padding: 10px; background: rgba(255, 180, 84, 0.07); }
 .permit .what { color: var(--warn); font-size: 11px; letter-spacing: 1px; margin-bottom: 4px; overflow-wrap: anywhere; }
 .permit .detail { font-family: Consolas, monospace; font-size: 12px; max-height: 110px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 8px; }
+.permit.local .what { font-size: 13px; font-weight: 600; letter-spacing: 0; margin-bottom: 8px; }
+.permit.local .detail { max-height: 180px; line-height: 1.5; background: rgba(0, 0, 0, 0.3); padding: 8px; border-radius: 6px; scrollbar-color: var(--cyan-dim) transparent; }
+.permit.local .detail:focus-visible { outline: 1px solid var(--cyan); }
+.permit.local .target { display: block; width: 100%; height: auto; margin-bottom: 8px; border-radius: 6px; background: #08111b; cursor: crosshair; }
+.permit.local .target:focus-visible { outline: 1px solid var(--cyan); }
+.permit.local .what:has(+ .target)::after { content: "Click to adjust"; float: right; font-size: 12px; color: var(--muted); font-weight: 400; }
+.permit.local .target + .detail { max-height: 106px; }
 .permit .row { display: flex; gap: 6px; }
 .permit button { flex: 1; padding: 6px; border-radius: 8px; border: 1px solid var(--line); font-size: 12.5px; }
 .permit button.yes { background: var(--cyan); color: #04121c; font-weight: 700; border-color: var(--cyan); }

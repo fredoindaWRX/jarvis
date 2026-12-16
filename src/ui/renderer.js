@@ -236,13 +236,116 @@ $('toast').addEventListener('click', (e) => {
 });
 
 // ---------- permission cards ----------
-function permissionCard({ id, tool, summary, canAlways }) {
+const previews = new WeakMap();
+function clearPreview(card) {
+  const preview = previews.get(card);
+  if (!preview) return;
+  previews.delete(card);
+  if (preview.image) {
+    preview.image.onload = preview.image.onerror = null;
+    preview.image.removeAttribute('src');
+  }
+  preview.canvas.onclick = preview.canvas.onkeydown = null;
+  preview.canvas.width = 0; // free the backing store, including the screen pixels
+  preview.canvas.remove();
+}
+function drawMarker(ctx, px, py) {
+  ctx.save();
+  ctx.translate(px, py);
+  ctx.beginPath();
+  ctx.arc(0, 0, 13, 0, 2 * Math.PI);
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    ctx.moveTo(dx * 6, dy * 6);
+    ctx.lineTo(dx * 21, dy * 21);
+  }
+  ctx.strokeStyle = '#08111b';
+  ctx.lineWidth = 7;
+  ctx.stroke();
+  ctx.strokeStyle = '#ffbf54';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.restore();
+}
+function showTarget(card, { jpeg, x, y, width, height }) {
+  if (typeof jpeg !== 'string' || !jpeg || /[^a-zA-Z0-9+/=]/.test(jpeg) ||
+      ![x, y, width, height].every(Number.isFinite) || x < 0 || x >= width || y < 0 || y >= height) return;
+  const canvas = document.createElement('canvas');
+  canvas.width = 672;
+  canvas.height = 240;
+  canvas.className = 'target';
+  canvas.tabIndex = 0;
+  canvas.title = 'Click to adjust the target. Use the arrow keys for one pixel at a time. Home resets.';
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  card.insertBefore(canvas, card.querySelector('.detail'));
+  const image = new Image();
+  const preview = { canvas, image };
+  previews.set(card, preview);
+  image.onerror = () => clearPreview(card);
+  image.onload = () => {
+    if (!previews.has(card)) return;
+    // Crop around the action. At a screen edge keep the marker visible and show more of the opposite side.
+    const scale = 1.5;
+    const offset = (span, size, p) => size <= span - 48 ? (span - size) / 2 :
+      Math.max(span - size - 24, Math.min(24, span / 2 - p));
+    const left = offset(canvas.width, width * scale, x * scale);
+    const top = offset(canvas.height, height * scale, y * scale);
+    ctx.drawImage(image, left, top, width * scale, height * scale);
+    image.onload = image.onerror = null;
+    image.removeAttribute('src');
+    preview.image = null;
+    const detail = card.querySelector('.detail');
+    const original = detail.textContent;
+    let params;
+    try { params = JSON.parse(original); } catch {} // keep custom plain-text tool summaries
+    let patch;
+    function move(tx, ty) {
+      if (!Number.isInteger(tx) || !Number.isInteger(ty) || tx < 0 || tx >= width || ty < 0 || ty >= height) return;
+      const px = left + tx * scale, py = top + ty * scale;
+      if (px < 0 || py < 0 || px >= canvas.width || py >= canvas.height) return;
+      // Restore the previous marker without retaining the entire source image.
+      if (patch) ctx.putImageData(patch.pixels, patch.left, patch.top);
+      patch = { left: Math.floor(px) - 26, top: Math.floor(py) - 26 };
+      patch.pixels = ctx.getImageData(patch.left, patch.top, 52, 52);
+      drawMarker(ctx, px, py);
+      canvas.setAttribute('aria-label', `Target at (${tx}, ${ty}). ${canvas.title}`);
+      preview.point = tx === x && ty === y ? null : { x: tx, y: ty };
+      if (!preview.point) detail.textContent = original;
+      else if (params?.x === x && params?.y === y) detail.textContent = JSON.stringify({ ...params, ...preview.point }, null, 2);
+      else detail.textContent = `Adjusted target (${tx}, ${ty})\nOriginal proposal\n${original}`;
+    }
+    move(x, y);
+    canvas.onclick = (event) => {
+      const rect = canvas.getBoundingClientRect();
+      const px = (event.clientX - rect.left) * canvas.width / rect.width;
+      const py = (event.clientY - rect.top) * canvas.height / rect.height;
+      move(Math.round((px - left) / scale), Math.round((py - top) / scale));
+    };
+    canvas.onkeydown = (event) => {
+      const dx = Number(event.key === 'ArrowRight') - Number(event.key === 'ArrowLeft');
+      const dy = Number(event.key === 'ArrowDown') - Number(event.key === 'ArrowUp');
+      if (!dx && !dy && event.key !== 'Home') return;
+      event.preventDefault();
+      if (event.key === 'Home') move(x, y);
+      else move((preview.point?.x ?? x) + dx, (preview.point?.y ?? y) + dy);
+    };
+  };
+  image.src = 'data:image/jpeg;base64,' + jpeg;
+}
+function permissionCard({ id, tool, summary, canAlways, target }) {
   messages.querySelector('.empty')?.remove();
   const card = document.createElement('div');
   card.className = 'permit';
   card.setAttribute('role', 'group');
   card.setAttribute('aria-label', 'Permission request');
-  if (tool === 'hands') {
+  const local = tool.startsWith('local:');
+  if (local) {
+    card.classList.add('local');
+    card.setAttribute('aria-label', 'Local Qwen permission request');
+    card.innerHTML = `<div class="what">Local Qwen requests ${escapeHtml(tool.slice(6))}</div>
+      <div class="detail" role="region" aria-label="Full operation" tabindex="0"></div>
+      <div class="row"><button class="yes" data-a="allow">Allow once</button><button data-a="deny">Deny</button></div>`;
+  } else if (tool === 'hands') {
     card.innerHTML = `<div class="what">RAIKU WANTS TO USE YOUR MOUSE AND KEYBOARD</div><div class="detail"></div>
       <div class="hint">I'll tuck myself away while I work. Press Esc at any time to stop me.</div>
       <div class="row"><button class="yes" data-a="task">Allow for this task</button><button data-a="allow">Just this step</button><button data-a="deny">Deny</button></div>`;
@@ -251,10 +354,15 @@ function permissionCard({ id, tool, summary, canAlways }) {
   card.innerHTML = `<div class="what">RAIKU WANTS TO USE: ${escapeHtml(tool.toUpperCase())}</div><div class="detail"></div>
     <div class="row"><button class="yes" data-a="allow">Allow</button>${canAlways ? '<button data-a="always">Always allow</button>' : ''}<button data-a="deny">Deny</button></div>`;
   card.querySelector('.detail').textContent = summary;
+  if (target && (tool === 'local:click' || tool === 'local:scroll')) showTarget(card, target);
   card.addEventListener('click', (e) => {
     const answer = e.target.dataset?.a;
     if (!answer || card.classList.contains('done')) return;
-    window.jarvis.permissionReply(id, answer);
+    if (local && answer !== 'allow' && answer !== 'deny') return;
+    const point = previews.get(card)?.point;
+    if (answer === 'allow' && point) window.jarvis.permissionReply(id, answer, point);
+    else window.jarvis.permissionReply(id, answer);
+    clearPreview(card);
     card.classList.add('done');
     card.querySelector('.what').textContent += answer === 'deny' ? ' — DENIED' : ' — ALLOWED';
     activity = '';
@@ -277,6 +385,7 @@ window.jarvis.onEvent((ev) => {
       activity = '';
       if (!busy) {
         for (const card of messages.querySelectorAll('.permit:not(.done)')) {
+          clearPreview(card);
           card.classList.add('done');
           card.querySelector('.what').textContent += ' — CANCELED';
         }

@@ -52,7 +52,8 @@ const userDir = () => app.getPath('userData');
 const settingsFile = () => path.join(userDir(), 'settings.json');
 const memoryFile = () => path.join(userDir(), 'memory.md');
 const voiceDir = () => path.join(userDir(), 'voice');
-let settings = { enableFallback: true, watch: false, includeScreen: true, speak: true, wakeWord: isWindows, openAtLogin: isWindows, paused: false, sessionId: null, anchor: null, alwaysAllow: [] };
+const localHistory = [];
+let settings = { preferLocal:false, enableFallback: true, watch: false, includeScreen: true, speak: true, wakeWord: isWindows, openAtLogin: isWindows, paused: false, sessionId: null, anchor: null, alwaysAllow: [] };
 
 function loadSettings() {
   if (fs.existsSync(settingsFile())) settings = profile.parseSettings(settings, JSON.parse(fs.readFileSync(settingsFile(), 'utf8')));
@@ -64,7 +65,8 @@ function setSetting(key, value) {
   settings[key] = value;
   saveSettings();
   if (key === 'openAtLogin') applyLoginSetting();
-  if ((key === 'watch' && !value) || settings.paused) watchController?.abort();
+  if (key==='preferLocal'||key==='enableFallback'||(key === 'watch' && !value) || settings.paused) watchController?.abort();
+  if (busy && (key==='preferLocal'||(key==='includeScreen'&&!value)|| (key==='enableFallback'&&!value))) stopNow();
   if (key === 'paused' && value) {
     stopNow();
     clearTimeout(teachTimer);
@@ -131,8 +133,8 @@ async function captureView(displayId) {
   if (!src || src.thumbnail.isEmpty()) return null;
   return {image: src.thumbnail, display, ...displayMapping(screen, display, src.thumbnail)};
 }
-async function captureScreen() {
-  const view = await captureView();
+async function captureScreen(id) {
+  const view = await captureView(id);
   return view ? view.image : null;
 }
 
@@ -146,16 +148,18 @@ function difference(a, b) {
 }
 
 // ---------- chat ----------
-function askPermission(tool, summary) {
+function askPermission(tool, summary, target) {
   return new Promise((resolve) => {
     const id = ++permissionSeq;
-    pendingPermissions.set(id, { resolve, tool });
+    pendingPermissions.set(id, { resolve, tool, target });
     win.setIgnoreMouseEvents(false); // the card has to be clickable, even in the middle of a task
     if (state !== 'panel') applyState('panel', true);
-    emit({ type: 'permission', id, tool, summary, canAlways: tool !== 'Bash' && tool !== 'PowerShell' });
+    emit({ type: 'permission', id, tool, summary, target, canAlways: !tool.startsWith('local:') && tool !== 'Bash' && tool !== 'PowerShell' });
   }).then((answer) => {
     if (abortController?.signal.aborted) return 'deny';
-    if (tool === 'hands' && (answer === 'task' || answer === 'allow')) {
+    if(tool.startsWith('local:') && (answer!=='allow'||settings.paused||!abortController))return 'deny';
+    const hands=tool==='hands'||/^local:(click|type_text|press_key|scroll)$/.test(tool);
+    if (hands && (answer === 'task' || answer === 'allow')) {
       if (!beginHands()) return 'deny';
     }
     else if (handsActive) tuckAway();
@@ -196,6 +200,7 @@ function ensureActive() {
   if (!busy || !abortController || abortController.signal.aborted) throw new Error('This task has stopped.');
 }
 const toolDefs = tools.build({
+  signal: () => abortController?.signal,
   ensureActive,
   look: async (screenNumber) => {
     ensureActive();
@@ -273,7 +278,7 @@ async function learnLesson(remark) {
   emit({ type: 'note', text: 'Going over what you showed me…' });
   try {
     abortController = new AbortController();
-    const skill = await agent.learn({ frames, note: remark, existing: learned().list(), abortController });
+    const skill = await agent.learn({ preferLocal:settings.preferLocal, enableFallback:settings.enableFallback,memoryFile:memoryFile(), frames, note: remark, existing: learned().list(), abortController });
     if (abortController.signal.aborted || settings.paused) return;
     if (!skill) emit({ type: 'text', text: "I watched, but I couldn't make out a task I could repeat. Show me again, a little slower?" });
     else {
@@ -299,18 +304,21 @@ async function sendChat(text) {
   if (recorder.active) { await stopTeaching(true); if (text) learnLesson(text); return; } // words that end a lesson are a remark on it
   if (lesson) { if (lesson.frames) learnLesson(text); return; }
   if (!text || busy) return;
+  watchController?.abort();
   busy = true;
   emit({ type: 'user', text });
   emit({ type: 'busy', busy: true });
   abortController = new AbortController();
   try {
+    turnDisplayId=screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id ?? null;
     let imageJpeg = null;
     if (settings.includeScreen && !settings.paused) {
-      const shot = await captureScreen().catch(() => null);
+      const shot = await captureScreen(turnDisplayId).catch(() => null);
       if (shot && !shot.isEmpty()) imageJpeg = shot.toJPEG(72);
     }
     ensureActive();
     const run = (sessionId) => agent.chat({
+      preferLocal:settings.preferLocal, paused:settings.paused, localHistory,
       text, imageJpeg, sessionId, enableFallback: settings.enableFallback, memoryFile: memoryFile(), alwaysAllow: settings.alwaysAllow, askPermission, abortController,
       toolDefs, learned: { dir: learned().dir, list: learned().list() },
       emit: (ev) => {
@@ -350,7 +358,7 @@ async function watchTick() {
     const print = fingerprint(shot);
     if (difference(print, lastGlance) < 3) return; // screen looks the same as last time
     lastGlance = print;
-    const suggestion = await agent.glance({ imageJpeg: shot.toJPEG(70), memoryFile: memoryFile(), recent: recentSuggestions, abortController: watchController });
+    const suggestion = await agent.glance({ preferLocal:settings.preferLocal,enableFallback:settings.enableFallback,imageJpeg: shot.toJPEG(70), memoryFile: memoryFile(), recent: recentSuggestions, abortController: watchController });
     if (!suggestion || watchController.signal.aborted || busy || recorder.active || !settings.watch || settings.paused) return;
     signInWarned = false;
     recentSuggestions.push(suggestion);
@@ -669,24 +677,29 @@ let setupLabel = '';
 async function setupFallback() {
   if (settingUp) { settingUp.abort(); return; }
   const native = fallback.findRuntime();
-  const existing = native && fs.existsSync(fallback.modelFile(userDir()));
-  const description = existing ? 'Check the local GGUF and run an offline test.' :
-    native ? 'Download the 2.74 GB GGUF from Hugging Face, verify its SHA-256 and test it with llama.cpp.' :
+  const hasText = native && fs.existsSync(fallback.modelFile(userDir()));
+  const existing = hasText && fs.existsSync(fallback.visionFile(userDir()));
+  const description = existing ? 'Verify both Qwen files and test the local model.' :
+    native ? 'Download '+(hasText?'the 672 MB vision adapter':'the 2.74 GB model and 672 MB vision adapter')+' from Hugging Face and verify each SHA-256. Install llama-completion and llama-mtmd-cli together.' :
       'Request qwen3.5:4b from Ollama on this computer (about 4 GB), then test it. Start Ollama before continuing.';
   const {response} = await dialog.showMessageBox({type:'question',message:'Set up local Qwen3.5 4B?',detail:description +
-    '\n\nOnly the current message is used for local replies. No screenshots, files, memory or tools are included. You can cancel from this menu.',
+    '\n\nQwen uses the screen when enabled. Each proposed tool action asks for permission. Cancel setup from the menu.',
     buttons:[existing?'Test model':'Set up','Cancel'],cancelId:1,defaultId:0});
   if (response !== 0 || settingUp) return;
   const controller = settingUp = new AbortController();
   const progress = label => { setupLabel=label; buildTray(); };
   try {
     progress('Preparing local 4B');
-    await fallback.setup({dir:userDir(), signal:controller.signal, progress});
+    await fallback.setup({dir:userDir(), signal:controller.signal, progress,vision:true});
     progress('Testing Qwen3.5 4B');
-    await fallback.localChat({dir:userDir(),signal:controller.signal,text:'Reply with just the word ready.'});
+    const test = await fallback.structured({dir:userDir(),signal:controller.signal,
+      system:'Answer with JSON only. The only field is answer.',text:'What is 3 plus 4? Put the digit alone in the answer field.',
+      format:{type:'object',properties:{answer:{type:'string'}},required:['answer'],additionalProperties:false},
+      images:[fs.readFileSync(path.join(__dirname,'ui','icon.png'))]});
+    if(String(test?.answer).trim()!=='7')throw Error('The test reply was incorrect. Check the local model and try again.');
     controller.signal.throwIfAborted();
     setSetting('enableFallback',true);
-    await dialog.showMessageBox({message:'Local Qwen3.5 4B is ready.',detail:'If Claude is unavailable before responding or starting work, Raiku can answer your current message locally.'});
+    await dialog.showMessageBox({message:'Local Qwen3.5 4B is ready.',detail:'Select Local for direct Qwen chat, or leave it off for automatic fallback. Right-click the bolt to manage settings.'});
   } catch(err) {
     if (!controller.signal.aborted) dialog.showErrorBox('Local 4B setup failed',err.message);
   } finally {
@@ -708,6 +721,7 @@ function buildTray() {
   trayMenu = Menu.buildFromTemplate([
     { label: 'Open Raiku   (Alt+J)', click: () => applyState('panel', true) },
     { type: 'separator' },
+    toggle('Local mode (skip Claude)', 'preferLocal'),
     toggle('Use local 4B if Claude is unavailable', 'enableFallback'),
     {label:settingUp ? 'Cancel · ' + setupLabel : 'Set up local 4B', click:setupFallback},
     {type:'separator'},
@@ -728,13 +742,19 @@ function buildTray() {
 // ---------- wiring ----------
 ipcMain.on('chat:send', (_e, text) => sendChat(text));
 ipcMain.on('chat:stop', stopNow);
-ipcMain.on('chat:new', () => { settings.sessionId = null; saveSettings(); });
-ipcMain.on('permission:reply', (_e, id, answer) => {
+ipcMain.on('chat:new', () => { localHistory.length=0; settings.sessionId = null; saveSettings(); });
+ipcMain.on('permission:reply', (_e, id, answer, point) => {
   const pending = pendingPermissions.get(id);
   if (!pending) return;
   pendingPermissions.delete(id);
-  const valid = pending.tool === 'hands' ? ['task','allow','deny'] : ['allow','deny', ...(['PowerShell','Bash'].includes(pending.tool) ? [] : ['always'])];
+  const valid = pending.tool.startsWith('local:') ? ['allow','deny'] : pending.tool === 'hands' ? ['task','allow','deny'] : ['allow','deny', ...(['PowerShell','Bash'].includes(pending.tool) ? [] : ['always'])];
   if (!valid.includes(answer)) answer = 'deny';
+  if(point!=null && answer==='allow'){
+    const t=pending.target;
+    if(!t||!['local:click','local:scroll'].includes(pending.tool)||!Number.isInteger(point.x)||!Number.isInteger(point.y)||
+       point.x<0||point.y<0||point.x>=t.width||point.y>=t.height)answer='deny';
+    else {t.x=point.x;t.y=point.y;}
+  }
   if (answer === 'always' && pending.tool !== 'Bash' && pending.tool !== 'PowerShell' && !settings.alwaysAllow.includes(pending.tool)) {
     settings.alwaysAllow.push(pending.tool);
     saveSettings();
@@ -762,7 +782,7 @@ ipcMain.on('speech:reading', (_e, tag, durationMs) => { // a sentence of the pag
 });
 ipcMain.handle('settings:get', () => ({ ...settings, version: app.getVersion() }));
 ipcMain.on('settings:set', (_e, key, value) => {
-  if (['watch', 'includeScreen', 'speak', 'wakeWord'].includes(key)) setSetting(key, !!value);
+  if (['watch', 'includeScreen', 'speak', 'wakeWord', 'preferLocal'].includes(key)) setSetting(key, !!value);
 });
 
 app.on('second-instance', () => { if (win) applyState('panel', true); });

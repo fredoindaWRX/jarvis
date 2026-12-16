@@ -9,7 +9,7 @@ const picture = (jpeg) => ({ type: 'image', data: jpeg.toString('base64'), mimeT
 const words = (text) => ({ type: 'text', text });
 
 /**
- * ctx: { look(screenNumber?) -> { jpeg, width, height, screen, screens, toScreen(x, y) } , note(text), teachAfterThisReply(), pressingEscape(fn) }
+ * ctx: { look(screenNumber?) -> { jpeg, width, height, screen, screens, toScreen(x, y) } , note(text), signal?() -> AbortSignal, teachAfterThisReply(), pressingEscape(fn) }
  * Returns a function taking zod and giving the tool definitions.
  */
 function build(ctx) {
@@ -89,7 +89,7 @@ function build(ctx) {
         frames: z.number().optional().describe('How many still frames to look at, 0 to 30. Default 16; use 0 when only the words matter.'),
       },
       handler: safely(async ({ path, start_seconds, end_seconds, frames }) => {
-        const r = await video.watch({ file: path, start: start_seconds, end: end_seconds, frames: frames == null ? 16 : frames, note: ctx.note });
+        const r = await video.watch({ file: path, start: start_seconds, end: end_seconds, frames: frames == null ? 16 : frames, note: ctx.note, signal: ctx.signal?.() });
         const out = [words(`Recording: ${path}\nLength ${video.clock(r.duration)}. This is the part from ${video.clock(r.from)} to ${video.clock(r.to)}. ${r.hasPicture ? '' : 'It has no picture, only sound. '}Quote times as shown here.`)];
         if (r.transcript === null) out.push(words('It has no sound track that could be decoded, so there are no words.'));
         else if (!r.transcript.length) out.push(words('Nobody speaks in this part.'));

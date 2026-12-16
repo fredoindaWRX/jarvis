@@ -78,6 +78,24 @@ internal static class Setup {
         }
     }
 
+    // The optional offline adapter must be the exact pinned Qwen3.5 vision
+    // component. Never open an arbitrary model or overwrite an existing one.
+    static readonly string VisionSource = Path.Combine(Path.GetDirectoryName(Self.Location), "mmproj-F16.gguf");
+    static readonly string VisionTarget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Raiku", "models", "mmproj-F16.gguf");
+    static void InstallVision() {
+        const string expected = "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864";
+        if (File.Exists(VisionTarget)) return;
+        Directory.CreateDirectory(Path.GetDirectoryName(VisionTarget));
+        string tmp = VisionTarget + "." + Guid.NewGuid().ToString("N") + ".part";
+        try {
+            File.Copy(VisionSource,tmp,false);
+            if (Hash(tmp)!=expected) throw new InvalidDataException("Qwen vision adapter checksum failed. Remove the adapter next to Setup and retry.");
+            File.Move(tmp,VisionTarget);
+        } finally {
+            if(File.Exists(tmp))File.Delete(tmp);
+        }
+    }
+
     static void Shortcut(Environment.SpecialFolder folder) {
         string dir = Environment.GetFolderPath(folder);
         if (String.IsNullOrEmpty(dir)) return;
@@ -124,7 +142,13 @@ internal static class Setup {
         win.FormClosing+=(s,e)=>{if(working)e.Cancel=true;};
         exit.Click+=(s,e)=>win.Close();
         var worker=new BackgroundWorker {WorkerReportsProgress=true};
-        worker.DoWork+=(s,e)=>Extract(false, text=>worker.ReportProgress(0,text));
+        worker.DoWork+=(s,e)=>{
+            Extract(false, text=>worker.ReportProgress(0,text));
+            if (File.Exists(VisionSource) && !File.Exists(VisionTarget)) {
+                worker.ReportProgress(0,"Verifying the Qwen vision adapter...");
+                InstallVision();
+            }
+        };
         worker.ProgressChanged+=(s,e)=>body.Text=(string)e.UserState;
         worker.RunWorkerCompleted+=(s,e)=>{
             working=false; bar.Visible=false; next.Enabled=exit.Enabled=true;
@@ -153,6 +177,8 @@ internal static class Setup {
             working=true; next.Enabled=exit.Enabled=false; bar.Visible=true; title.Text="Installing Raiku";
             worker.RunWorkerAsync();
         };
+        if (File.Exists(VisionSource) && !File.Exists(VisionTarget))
+            body.Text += "\r\nIncludes the local Qwen vision adapter (672 MB).";
         win.CancelButton=exit;
         Application.Run(win);
         return result;

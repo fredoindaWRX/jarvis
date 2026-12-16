@@ -39,7 +39,7 @@ async function boot(t, platform) {
     nativeImage:{createFromPath:()=>({resize(){return this;}})},
     Menu:{buildFromTemplate:x=>x},
     Tray: class extends EventEmitter {setToolTip(){} setContextMenu(value){menu=value;}},
-    screen:{getPrimaryDisplay:()=>area,getDisplayNearestPoint:()=>area},
+    screen:{getCursorScreenPoint:()=>({x:20,y:20}),getPrimaryDisplay:()=>area,getDisplayNearestPoint:()=>({...area,id:1})},
     BrowserWindow:class extends EventEmitter {
       constructor(opts){super();window=this;this.opts=opts;this.webContents=Object.assign(new EventEmitter(),{
         setWindowOpenHandler(){}, send:(_,v)=>events.push(v)
@@ -52,6 +52,12 @@ async function boot(t, platform) {
   };
   const agent={chat:async arg=>{
     calls++; history.push(arg);
+    if(arg.text==='local control'){
+      const target={x:10,y:20,width:100,height:150,jpeg:'AA=='};
+      const choice=await arg.askPermission('local:click','click',target);
+      arg.testResult={choice,x:target.x,y:target.y};
+      if(choice==='allow')await new Promise(resolve=>arg.abortController.signal.addEventListener('abort',resolve,{once:true}));
+    }
     if(arg.text==='demo'){
       const decision=await arg.askPermission('hands','test only');
       if(decision==='task') {
@@ -151,4 +157,27 @@ test('the bolt exposes the local model menu without overriding editing or text s
   for(const params of [{isEditable:true},{selectionText:'existing selection'},{}])
     window.webContents.emit('context-menu',{},params);
   assert.deepEqual(calls,[window]);
+});
+
+test('Local switch and individual adjusted approvals pass through IPC with the Escape stop enabled',async t=>{
+  const state=await boot(t,'win32');
+  state.send('settings:set','preferLocal',true);
+  assert.equal(state.settings().preferLocal,true);
+  for(const [answer,point,expected] of [['always',undefined,'deny'],['task',undefined,'deny'],['allow',{x:-1,y:3},'deny'],['allow',{x:40,y:39},'allow']]){
+    state.send('chat:send','local control');
+    const ev=state.events.filter(e=>e.type==='permission').at(-1);
+    assert.equal(ev.canAlways,false);
+    state.send('permission:reply',ev.id,answer,point);
+    await tick();
+    const last=state.history.at(-1);
+    assert.equal(last.preferLocal,true);
+    assert.equal(last.testResult.choice,expected);
+    if(expected==='allow'){
+      assert.deepEqual(last.testResult,{choice:expected,x:40,y:39});
+      state.shortcuts.Escape();
+      await tick();
+    }
+    assert.equal(state.shortcuts.Escape,undefined);
+    assert.deepEqual(state.settings().alwaysAllow,[]);
+  }
 });

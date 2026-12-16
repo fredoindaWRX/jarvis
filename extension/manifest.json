@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Raiku Reader",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "description": "Lets Raiku read the open page aloud, highlighting each word and scrolling along. Talks only to Raiku on this PC.",
   "host_permissions": [
     "http://127.0.0.1:47821/*"

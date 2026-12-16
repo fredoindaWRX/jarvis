@@ -37,7 +37,7 @@ function turn(steps, {enableFallback, local = async () => localAnswer} = {}) {
     askPermission: async tool => { permissions.push(tool); return 'deny'; },
   };
   if (enableFallback !== undefined) args.enableFallback = enableFallback;
-  const run = () => chat(args, {sdk, localChat: async request => {
+  const run = () => chat(args, {sdk, localRun: async request => {
     requests.push(request);
     return local(request);
   }});
@@ -51,9 +51,12 @@ async function expectLocal(steps, options) {
   assert.equal(t.requests.length, 1);
   const request = t.requests[0];
   assert.equal(request.text, t.args.text);
-  assert.equal(request.dir, profile);
-  assert.equal(request.signal, t.controller.signal);
-  for (const key of ['imageJpeg', 'sessionId', 'tools', 'toolDefs', 'askPermission', 'env']) {
+  assert.equal(path.dirname(request.memoryFile), profile);
+  assert.equal(request.imageJpeg,t.args.imageJpeg);
+  assert.equal(request.toolDefs,t.args.toolDefs);
+  assert.equal(request.askPermission,t.args.askPermission);
+  assert.equal(request.abortController.signal, t.controller.signal);
+  for (const key of ['sessionId', 'alwaysAllow', 'tools', 'env']) {
     assert.equal(request[key], undefined, 'Local chat must not inherit ' + key);
   }
   assert.deepEqual(t.permissions, []);
@@ -164,4 +167,25 @@ test('an unavailable local model yields actionable information without retrying'
   assert.equal(t.cloud.length, 1);
   assert.equal(t.requests.length, 1);
   assert.ok(!t.events.some(e => e.type === 'text'));
+});
+
+test('direct Local mode skips Claude, passes no login or stored approvals, and remembers short local context only',async()=>{
+  let seen;
+  const t=turn([failure('should not be called')],{local:async args=>{seen=args;return 'hello';}});
+  t.args.preferLocal=true;
+  t.args.alwaysAllow=['Write'];
+  t.args.localHistory=[];
+  await t.run();
+  assert.equal(t.cloud.length,0);
+  assert.equal(seen.alwaysAllow,undefined);
+  assert.equal(seen.sessionId,undefined);
+  assert.deepEqual(t.args.localHistory,[{user:t.args.text,answer:'hello'}]);
+  assert.match(t.events[0].text,/using local/i);
+  assert.doesNotMatch(t.events[0].text,/unavailable|no screen/i);
+});
+test('legacy policy diagnostics cannot be replaced by a service exception',async()=>{
+  await expectNoReplay([reply('API Error: 401 organization access denied'),failure('API Error: 429')]);
+});
+test('five-hour quota routes to the local tool agent even without a structured SDK code',async()=>{
+  await expectLocal([failure("You've hit your 5-hour limit")]);
 });

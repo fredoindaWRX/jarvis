@@ -22,7 +22,7 @@ app.whenReady().then(async()=>{
   const send=async data=>{wc.send('event',data);await run('new Promise(r=>setTimeout(r,50))');};
   await send({type:'state',state:'panel'});
   assert.equal(await run('document.title'),'Raiku');
-  assert.equal(await run("document.querySelectorAll('button.tool').length"),5);
+  assert.equal(await run("document.querySelectorAll('button.tool').length"),6);
   assert.ok(await run("[...document.querySelectorAll('#panel button')].every(b=>{const r=b.getBoundingClientRect();return r.width>0&&r.right<=420&&r.bottom<=620})"));
   const sent = new Promise(resolve=>ipcMain.once('chat:send',(_,text)=>resolve(text)));
   await run("document.getElementById('input').value='Local smoke test';document.getElementById('send').click()");
