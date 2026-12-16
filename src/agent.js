@@ -60,8 +60,44 @@ ${memory || '(empty)'}
  * Chat turn. `emit` receives {type:'text'|'tool'|'session'|'done'|'error', ...}.
  * `askPermission(tool, summary)` resolves to 'allow' | 'always' | 'deny'.
  */
-async function chat({ text, imageJpeg, sessionId, memoryFile, alwaysAllow, askPermission, emit, abortController, toolDefs, learned }) {
-  const { query, tool, createSdkMcpServer } = await loadSdk();
+const { localChat } = require('./local4b');
+const eligible = new Set(['authentication_failed','billing_error','rate_limit','overloaded','server_error','cloud_credential_error']);
+const networkCodes = new Set(['ENOTFOUND','ECONNRESET','ETIMEDOUT','ECONNREFUSED','ENETUNREACH','EHOSTUNREACH','EAI_AGAIN','UND_ERR_CONNECT_TIMEOUT']);
+const blocked = /(?:organization|organisation|policy|account (?:on hold|suspended|disabled)|verification required|access denied|refusal|not permitted|permission denied)/i;
+const serviceFailure = /^(?:failed to authenticate\b|authentication failed\b|not logged in\b|(?:you(?:'ve| have) )?hit your (?:session |usage |claude )?limit\b|rate limit (?:exceeded|reached)|credit balance is too low|API Error:\s*(?:401|402|429|5\d\d|connection error|request timed out|unable to connect)|unable to connect to (?:anthropic|api\.anthropic\.com)|Claude executable missing\.)/i;
+
+async function chat(args, injected = {}) {
+  const {signal} = args.abortController;
+  const state = {activity:false, reason:'', blocked:false, limit:false};
+  signal.throwIfAborted();
+  try {
+    return await cloudChat(args, injected.sdk, state);
+  } catch (err) {
+    signal.throwIfAborted();
+    const message = String(err.message || err);
+    const unavailable = state.reason || serviceFailure.test(message) || eligible.has(err.code) ||
+      networkCodes.has(err.code) || networkCodes.has(err.cause?.code) || [401,402,429,500,502,503,504,529].includes(err.status);
+    if (state.activity || state.blocked || blocked.test(message) || err.name === 'AbortError') {
+      throw Object.assign(new Error(message), {noReplay:true});
+    }
+    if (!unavailable || args.enableFallback === false) throw err;
+    args.emit({type:'note', text:'Claude unavailable. Trying local Qwen3.5 4B for this message only. No screen or tools.'});
+    try {
+      const reply = await (injected.localChat || localChat)({
+        text:args.text, dir:path.dirname(args.memoryFile), signal,
+      });
+      signal.throwIfAborted();
+      args.emit({type:'text',text:reply});
+      return true;
+    } catch (localError) {
+      signal.throwIfAborted();
+      throw Object.assign(new Error('Claude unavailable. ' + message.slice(0,300) + '\n' + localError.message), {noReplay:true});
+    }
+  }
+}
+
+async function cloudChat({ text, imageJpeg, sessionId, memoryFile, alwaysAllow, askPermission, emit, abortController, toolDefs, learned }, sdk, state) {
+  const { query, tool, createSdkMcpServer } = sdk || await loadSdk();
   const defs = toolDefs(require('zod'));
   const kinds = new Map(defs.map((d) => [OWN + d.name, d.kind]));
   const server = createSdkMcpServer({ name: 'jarvis', tools: defs.map((d) => tool(d.name, d.description, d.shape, d.handler, { alwaysLoad: true })) });
@@ -83,6 +119,7 @@ async function chat({ text, imageJpeg, sessionId, memoryFile, alwaysAllow, askPe
   }
 
   const canUseTool = async (toolName, toolInput) => {
+    state.activity = true;
     if (abortController.signal.aborted) return { behavior: 'deny', message: 'The task was stopped.' };
     if (SAFE_TOOLS.has(toolName) || (alwaysAllow.includes(toolName) && !toolName.startsWith(OWN))) return { behavior: 'allow' };
     if (toolName.startsWith(OWN)) {
@@ -115,32 +152,59 @@ async function chat({ text, imageJpeg, sessionId, memoryFile, alwaysAllow, askPe
   };
   if (sessionId) options.resume = sessionId;
 
-  let gotResult = false;
-  let lastText = '';
+  let diagnostic = '';
   try {
     for await (const msg of query({ prompt: input(), options })) {
-      if (msg.type === 'system' && msg.subtype === 'init') emit({ type: 'session', sessionId: msg.session_id });
-      else if (msg.type === 'assistant') {
-        for (const block of msg.message.content || []) {
+      abortController.signal.throwIfAborted();
+      if (msg.type === 'system' && msg.subtype === 'init') {
+        emit({ type:'session', sessionId:msg.session_id });
+      } else if (msg.type === 'system' && msg.subtype === 'model_refusal_no_fallback') {
+        state.blocked = true;
+      } else if (msg.type === 'rate_limit_event') {
+        state.limit = msg.rate_limit_info?.status === 'rejected';
+      } else if (msg.type === 'assistant') {
+        const blocks = msg.message?.content || [];
+        if (blocks.some(b => b.type === 'tool_use' || b.type === 'server_tool_use')) state.activity = true;
+        if (msg.error) {
+          if (eligible.has(msg.error)) state.reason = msg.error;
+          else if (msg.error !== 'unknown') state.blocked = true;
+          diagnostic = blocks.find(b=>b.type==='text')?.text || msg.error;
+          if (blocked.test(diagnostic)) state.blocked = true;
+          continue;
+        }
+        for (const block of blocks) {
           if (block.type === 'text' && block.text.trim()) {
-            lastText = block.text;
-            if (!/^Failed to authenticate/i.test(block.text)) emit({ type: 'text', text: block.text });
+            // Older SDKs send sign-in and rate-limit failures as assistant text.
+            if (!state.activity && serviceFailure.test(block.text.trim())) {
+              diagnostic = block.text.trim();
+              continue;
+            }
+            state.activity = true;
+            emit({ type:'text', text:block.text });
+          } else if (block.type === 'tool_use') {
+            emit({type:'tool', tool:block.name.replace(OWN,'').replace(/_/g,' '), summary:describeToolCall(block.name,block.input || {})});
           }
-          else if (block.type === 'tool_use') emit({ type: 'tool', tool: block.name.replace(OWN, '').replace(/_/g, ' '), summary: describeToolCall(block.name, block.input || {}) });
         }
       } else if (msg.type === 'result') {
-        gotResult = true;
-        const problem = String(msg.result || msg.subtype);
-        if (/Failed to authenticate/i.test(problem)) {
-          emit({ type: 'error', message: 'Raiku is not signed in to Claude. Open a terminal, run "claude auth login", sign in, then ask again.' });
-        } else if (msg.is_error && problem !== lastText) emit({ type: 'error', message: problem });
-        break;
+        if (msg.startup_failure_reason === 'resume_target_not_found') throw new Error('Session not found');
+        if (msg.startup_failure_reason || (msg.subtype?.startsWith('error_') && msg.subtype !== 'error_during_execution') ||
+            /^(?:aborted_|hook_stopped|budget_exhausted|stop_hook_prevented|max_turns|prompt_too_long|image_error)/.test(msg.terminal_reason || '')) state.blocked = true;
+        const limit = ['blocking_limit','five_hour_line_reached'].includes(msg.terminal_reason);
+        if (msg.is_error || msg.subtype?.startsWith('error_') || limit || msg.startup_failure_reason) {
+          if (limit || state.limit) state.reason='rate_limit';
+          const errors = Array.isArray(msg.errors) ? msg.errors.map(String) : [];
+          if (errors.some(e=>serviceFailure.test(e))) state.reason='service';
+          if (errors.some(e=>blocked.test(e))) state.blocked = true;
+          throw new Error(msg.result || errors.join('\n') || diagnostic || msg.startup_failure_reason || msg.terminal_reason || msg.subtype);
+        }
+        if (!state.activity && (msg.result || diagnostic)) emit({type:'text', text:msg.result || diagnostic});
+        return true;
       }
     }
+    throw new Error(diagnostic || 'Claude ended the turn without a result.');
   } finally {
     finish();
   }
-  return gotResult;
 }
 
 /** Watch-mode glance: one cheap, tool-less look at the screen. Returns a suggestion or ''. */

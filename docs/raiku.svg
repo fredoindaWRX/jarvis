@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="316" viewBox="0 0 1200 316" role="img" aria-labelledby="title desc">
+  <title id="title">Raiku · Desktop assistant</title>
+  <desc id="desc">The cyan lightning bolt from the Raiku panel beside an electric blue and violet voice waveform.</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".3"><stop stop-color="#04111f"/><stop offset=".58" stop-color="#0b1d38"/><stop offset="1" stop-color="#1d1042"/></linearGradient>
+    <radialGradient id="aura"><stop stop-color="#137cff" stop-opacity=".4"/><stop offset="1" stop-color="#0069dd" stop-opacity="0"/></radialGradient>
+    <linearGradient id="ink" x2="1" y2=".8"><stop stop-color="#d3fdff"/><stop offset=".42" stop-color="#60eaff"/><stop offset="1" stop-color="#5687ff"/></linearGradient>
+    <linearGradient id="sound"><stop stop-color="#51edff" stop-opacity="0"/><stop offset=".18" stop-color="#5ceafa"/><stop offset=".52" stop-color="#528aff"/><stop offset=".8" stop-color="#bb75ff"/><stop offset="1" stop-color="#ff96c8"/></linearGradient>
+    <pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#8abafa" opacity=".24"/></pattern>
+    <filter id="glow" x="-70%" y="-70%" width="240%" height="240%"><feGaussianBlur stdDeviation="10"/></filter>
+    <clipPath id="bounds"><rect width="1200" height="316" rx="28"/></clipPath>
+    <path id="mark" d="M61 5 20 56H45L35 95 80 41H54L70 5Z"/>
+  </defs>
+  <g clip-path="url(#bounds)">
+    <rect width="1200" height="316" fill="url(#sky)"/>
+    <ellipse cx="904" cy="158" rx="410" ry="270" fill="url(#aura)"/>
+    <ellipse cx="110" cy="138" rx="208" ry="222" fill="url(#aura)" opacity=".65"/>
+    <rect x="555" width="645" height="316" fill="url(#grid)"/>
+    <g fill="none" stroke="url(#sound)" stroke-linecap="round">
+      <path d="M528 161C689 161 746 183 783 140S828 4 882 156 930 272 972 171 1044 91 1096 163 1178 192 1220 151" stroke-width="2" opacity=".46"/>
+      <path d="M524 158Q737 103 794 183T880 154 962 140 1050 167T1220 145" stroke-width="2" opacity=".58"/>
+      <path d="M547 157C735 154 753 191 794 166 S853 67 883 155 964 337 1000 163 1125 88 1200 163" stroke-width="18" opacity=".48" filter="url(#glow)"/>
+      <path d="M546 158H1210" stroke-width="1" opacity=".4"/>
+      <path stroke-width="6" d="M595 156v4m12-5v6m12-7v8m12-11v14m12-17v20m12-18v16m12-12v8m12-10v12m12-16v20m12-28v36m12-44v52m12-46v40m12-32v24m12-19v14m12-18v22m12-32v42m12-56v70m12-86v102m12-121v140m12-163v186m12-199v212m12-193v174m12-145v116m12-92v68m12-52v36m12-30v24m12-31v38m12-50v62m12-78v94m12-113v132m12-156v180m12-199v218m12-229v240m12-224v208m12-186v164m12-146v128m12-102v76m12-59v42m12-33v24m12-21v18m12-25v32m12-40v48m12-60v72m12-86v100m12-108v116m12-108v100m12-85v70m12-58v46m12-37v28m12-21v14m12-16v18m12-21v24m12-28v32m12-30v28m12-24v20m12-15v10m12-8v6m12-6v6m12-5v4m12-4v4"/>
+    </g>
+    <g transform="translate(32 51) scale(2.12)" stroke-linejoin="round">
+      <use href="#mark" fill="#19bdff" filter="url(#glow)"/>
+      <use href="#mark" fill="url(#ink)" stroke="#91f3ff" stroke-width="1.25"/>
+      <path d="M61 5 20 56 45 56 52 41 54 41Z" fill="#defbff" opacity=".83"/>
+    </g>
+    <g font-family="Segoe UI, Arial, sans-serif">
+      <text x="247" y="104" font-size="18" font-weight="600" letter-spacing="5.8" fill="#78dfff">DESKTOP ASSISTANT</text>
+      <text x="239" y="201" font-size="106" font-weight="800" letter-spacing="5" fill="#f5fcff">RAIKU</text>
+      <text x="246" y="241" font-size="24" fill="#bfcee7">Voice, chat and desktop control</text>
+    </g>
+    <g fill="#ccffff">
+      <path d="m66 86 2 9 9 2-9 2-2 9-2-9-9-2 9-2Z"/>
+      <path d="m187 210 1.7 7.4 7.3 1.6-7.3 1.7-1.7 7.3-1.7-7.3-7.3-1.7 7.3-1.6Z"/>
+    </g>
+    <rect x="1" y="1" width="1198" height="314" rx="27" fill="none" stroke="#5fbad4" stroke-opacity=".3" stroke-width="2"/>
+  </g>
+</svg>

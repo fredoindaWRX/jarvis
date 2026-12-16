@@ -5,6 +5,7 @@ const os = require('os');
 const http = require('http');
 const { spawn, execFile } = require('child_process');
 const agent = require('./agent');
+const fallback = require('./local4b');
 const hands = require('./hands');
 const tools = require('./tools');
 const teach = require('./teach');
@@ -51,7 +52,7 @@ const userDir = () => app.getPath('userData');
 const settingsFile = () => path.join(userDir(), 'settings.json');
 const memoryFile = () => path.join(userDir(), 'memory.md');
 const voiceDir = () => path.join(userDir(), 'voice');
-let settings = { watch: false, includeScreen: true, speak: true, wakeWord: isWindows, openAtLogin: isWindows, paused: false, sessionId: null, anchor: null, alwaysAllow: [] };
+let settings = { enableFallback: true, watch: false, includeScreen: true, speak: true, wakeWord: isWindows, openAtLogin: isWindows, paused: false, sessionId: null, anchor: null, alwaysAllow: [] };
 
 function loadSettings() {
   if (fs.existsSync(settingsFile())) settings = profile.parseSettings(settings, JSON.parse(fs.readFileSync(settingsFile(), 'utf8')));
@@ -307,7 +308,7 @@ async function sendChat(text) {
     }
     ensureActive();
     const run = (sessionId) => agent.chat({
-      text, imageJpeg, sessionId, memoryFile: memoryFile(), alwaysAllow: settings.alwaysAllow, askPermission, abortController,
+      text, imageJpeg, sessionId, enableFallback: settings.enableFallback, memoryFile: memoryFile(), alwaysAllow: settings.alwaysAllow, askPermission, abortController,
       toolDefs, learned: { dir: learned().dir, list: learned().list() },
       emit: (ev) => {
         if (ev.type === 'session') { settings.sessionId = ev.sessionId; saveSettings(); } else emit(ev);
@@ -317,7 +318,7 @@ async function sendChat(text) {
       await run(settings.sessionId);
     } catch (err) {
       if (abortController.signal.aborted) throw err;
-      if (!settings.sessionId || !/no conversation found|session (?:not found|does not exist)|cannot resume/i.test(err.message)) throw err;
+      if (err.noReplay || !settings.sessionId || !/no conversation found|session (?:not found|does not exist)|cannot resume/i.test(err.message)) throw err;
       settings.sessionId = null; // the old conversation could not be resumed; start a fresh one
       await run(null);
     }
@@ -625,7 +626,7 @@ function installExtension() {
 // Local release feed. The hash checks file integrity. The user chooses whether to trust the publisher.
 let updating = false;
 let postponed = '';
-const updateBusy = () => busy || recorder.active || lesson || listening || readingState();
+const updateBusy = () => busy || settingUp || recorder.active || lesson || listening || readingState();
 async function checkForUpdate(manual = false) {
   if (!isWindows || !app.isPackaged || updating) return;
   if (updateBusy()) {
@@ -659,6 +660,40 @@ async function checkForUpdate(manual = false) {
   } finally { updating = false; }
 }
 
+// A user-initiated, cancellable install. No model downloads on chat or startup.
+let settingUp = null;
+let setupLabel = '';
+async function setupFallback() {
+  if (settingUp) { settingUp.abort(); return; }
+  const native = fallback.findRuntime();
+  const existing = native && fs.existsSync(fallback.modelFile(userDir()));
+  const description = existing ? 'Check the local GGUF and run an offline test.' :
+    native ? 'Download the 2.74 GB GGUF from Hugging Face, verify its SHA-256 and test it with llama.cpp.' :
+      'Request qwen3.5:4b from Ollama on this computer (about 4 GB), then test it. Start Ollama before continuing.';
+  const {response} = await dialog.showMessageBox({type:'question',message:'Set up local Qwen3.5 4B?',detail:description +
+    '\n\nOnly the current message is used for local replies. No screenshots, files, memory or tools are included. You can cancel from this menu.',
+    buttons:[existing?'Test model':'Set up','Cancel'],cancelId:1,defaultId:0});
+  if (response !== 0 || settingUp) return;
+  const controller = settingUp = new AbortController();
+  const progress = label => { setupLabel=label; buildTray(); };
+  try {
+    progress('Preparing local 4B');
+    await fallback.setup({dir:userDir(), signal:controller.signal, progress});
+    progress('Testing Qwen3.5 4B');
+    await fallback.localChat({dir:userDir(),signal:controller.signal,text:'Reply with just the word ready.'});
+    controller.signal.throwIfAborted();
+    setSetting('enableFallback',true);
+    await dialog.showMessageBox({message:'Local Qwen3.5 4B is ready.',detail:'If Claude is unavailable before responding or starting work, Raiku can answer your current message locally.'});
+  } catch(err) {
+    if (!controller.signal.aborted) dialog.showErrorBox('Local 4B setup failed',err.message);
+  } finally {
+    settingUp=null;
+    setupLabel='';
+    if (!quitting) buildTray();
+  }
+}
+let quitting = false;
+
 // ---------- tray ----------
 function buildTray() {
   if (!tray) {
@@ -670,6 +705,9 @@ function buildTray() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open Raiku   (Alt+J)', click: () => applyState('panel', true) },
     { type: 'separator' },
+    toggle('Use local 4B if Claude is unavailable', 'enableFallback'),
+    {label:settingUp ? 'Cancel · ' + setupLabel : 'Set up local 4B', click:setupFallback},
+    {type:'separator'},
     toggle('Watch mode (speaks up on its own)', 'watch'),
     toggle('Show Raiku my screen when I ask', 'includeScreen'),
     toggle('Speak replies aloud', 'speak'),
@@ -726,6 +764,8 @@ ipcMain.on('settings:set', (_e, key, value) => {
 app.on('second-instance', () => { if (win) applyState('panel', true); });
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', () => {
+  quitting=true;
+  settingUp?.abort();
   globalShortcut.unregisterAll();
   stopVoice();
   stopNow();

@@ -1,25 +1,68 @@
-# Raiku 1.1.0
+<p align="center">
+  <img src="docs/raiku.svg" width="100%" alt="Raiku desktop assistant. Voice, chat and desktop control.">
+</p>
+<p align="center">
+  <img src="docs/platforms.svg" width="94%" alt="Raiku 1.1.1 · Windows x64 installer · macOS DMG target · Linux AppImage target">
+</p>
+<p align="center">
+  <a href="#quick-start"><b>Quick start</b></a> &nbsp; · &nbsp;
+  <a href="#local-4b-fallback"><b>Local 4B fallback</b></a> &nbsp; · &nbsp;
+  <a href="#build-from-source"><b>Build from source</b></a> &nbsp; · &nbsp;
+  <a href="#privacy-and-controls"><b>Privacy</b></a>
+</p>
 
-Raiku (RYE-koo) is the desktop assistant formerly named Jarvis. Click the lightning bolt or press **Alt+J** to open the panel. Type a message, press the mic, or turn on **Wake** and say “Hey Raiku.” The old “Hey Jarvis” phrase also works.
+**Raiku** (RYE-koo) is the desktop assistant formerly called Jarvis. Ask about an error on your screen, find a moment in a recording, or show Raiku a task you want to repeat. Claude handles the main conversation. A local Qwen3.5 4B model can answer individual text messages when Claude is unavailable.
 
-## Windows upgrade from Jarvis
+## Quick start
 
-1. Quit Jarvis from the tray. Leave the existing Jarvis folder in place.
-2. Run the unsigned Raiku installer. The alternate per-user setup installs to `%LOCALAPPDATA%\Programs\Raiku\1.1.0`. It adds desktop and Start menu shortcuts. It needs about 1.6 GB free while installing and Windows' built-in tar.exe.
-3. Choose **Open Raiku**. First launch copies settings, memory, and learned Markdown tasks into `%APPDATA%\Raiku`, without replacing files already there. The old profile stays in place. Check your Watch, Screen, Voice, and Wake toggles.
-4. Use your existing Claude Code sign-in. To sign in again from a source checkout run `npm run login`. The assistant uses your Claude account and usage limits.
+<img align="right" width="252" src="docs/panel.png" alt="Raiku chat window with Watch, Screen, Voice, Wake and Teach controls">
 
-The alternate installer keeps the Jarvis executable so you can quit Raiku and reopen Jarvis. Run one at a time because they share a shortcut and reader port. Before retiring the alternate installation, turn off Start with Windows in the tray, quit, and remove its versioned app folder and Raiku shortcuts. Retain the separate profile if you want your settings and memory.
+**Upgrading from Jarvis on Windows**
 
-## Native builds
+1. Quit Jarvis from its tray menu. Keep the old profile in place.
+2. Extract the Windows x64 ZIP and open `Raiku-Setup-1.1.1.exe`. If you have the source checkout, [build the installer](#build-from-source) first.
+3. Choose **Install**, then **Open Raiku**. Press <kbd>Alt</kbd> + <kbd>J</kbd> to show or hide the panel.
+4. Check **Watch**, **Screen**, **Voice**, and **Wake**. Raiku imports your existing settings, memory, and learned tasks on first launch.
+5. Right-click the tray icon and select **Set up local 4B** while online. Wait for the test reply before relying on the backup.
 
-Use Node.js 22.12 or later with npm. Build on the operating system and CPU you want to run. The checked-in lockfile includes per-platform Claude binaries.
+**Try it**
 
-| Host | Build output | Local requirements |
-| --- | --- | --- |
-| Windows x64 | Per-user NSIS installer | Windows PowerShell and English speech recognition. Setup fetches Piper and Whisper. |
-| macOS, Apple Silicon or Intel | DMG and ZIP | Allow Microphone for speech, Screen Recording for capture, Accessibility for control, and Input Monitoring for click markers. |
-| Linux x64 | AppImage | X11 for desktop control and click markers. A Wayland session can use chat, but global pointer and keyboard commands are disabled. |
+- With **Screen** on, ask “What does this error mean?”
+- Drop a recording into chat and ask “When did the audio cut out?”
+- Press **Teach**, demonstrate a task, then click the bolt to finish.
+
+<br clear="right">
+
+> [!TIP]
+> With **Wake** on, say “Hey Raiku” and wait for “Yes?” before asking your question. “Hey Jarvis” still works. With Wake off, press the microphone button to dictate one message.
+
+## Local 4B fallback
+
+If Claude cannot sign in, reaches a usage limit, or encounters a service or network failure **before it answers or uses a tool**, Raiku can try the current message once with **Qwen3.5 4B**. The panel identifies the switch. Your next message tries Claude again.
+
+| What happens | What Raiku does |
+| --- | --- |
+| 🟢 Claude is available | Continues the Claude conversation with your normal controls. |
+| 🟣 Claude is unavailable before work starts | Sends only your current text to the local model. |
+| 🟠 Claude already replied or requested permission | Stops and reports the problem so an action cannot run twice. |
+| 🔴 You cancel, deny permission, or encounter a policy restriction | Stops without rerouting the request. |
+
+The local model cannot see your screen, open files, type, click, or recall earlier messages. It does not take over Watch or Teach. If you need it to explain an error, include the error text in your question.
+
+### Choose a local runtime
+
+The **Set up local 4B** menu item selects the first available route below. Downloads only start when you request setup. Model files stay out of Git.
+
+| Runtime | Setup |
+| --- | --- |
+| **llama.cpp** | Put `llama-completion` on PATH or set `RAIKU_LLAMA_COMPLETION` to its absolute path. Windows also checks Nori’s llama.cpp runtime folders. Setup downloads the [2.74 GB Q4_K_M model](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/blob/main/Qwen3.5-4B-Q4_K_M.gguf), verifies SHA-256, then tests it offline. |
+| **Ollama** | Start Ollama locally. Without a native completion executable, setup requests [qwen3.5:4b](https://ollama.com/library/qwen3.5:4b) from `127.0.0.1:11434`. Allow about 4 GB for the download. You can also run `ollama pull qwen3.5:4b` ahead of time. |
+
+To turn this off, uncheck **Use local 4B if Claude is unavailable** in the tray menu. To stop setup, select **Cancel** in the same menu.
+
+## Build from source
+
+Use **Node.js 22.12 or newer** and npm on the operating system and CPU you plan to run. Sign in with your own Claude account for full assistant features. Skip the login command if Claude Code is already signed in.
 
 ```sh
 npm ci
@@ -30,28 +73,53 @@ npm run login
 npm start
 ```
 
-For **macOS and Linux**, setup downloads the checked English voice and transcription model. Install native whisper.cpp and Piper separately. The executables must be called `whisper-cli` and `piper`. Use the Piper command line that supports `--model` and `--output_dir` and prints a WAV path per sentence. Put executables and their runtime dependencies in `vendor/whisper/` and `vendor/piper/` before packaging to ship them with the app. Otherwise install them on each destination computer on PATH or in /usr/local/bin, /opt/homebrew/bin or /usr/bin. Setup and the host check report missing dependencies. Wake is off by default on new macOS and Linux profiles. A local English system voice can read replies without Piper. Reading browser pages requires Piper. Audio recognition and video transcripts require Whisper.
+Run `npm run build` to create a package in `release/`. Use `npm run pack` if you want an unpacked application.
 
-Run `npm run pack` for an unpacked application or `npm run build` for native packages in `release/`. Use `npx --no-install electron scripts/ui-smoke.js` on a graphical desktop to check the real preload and controls in a hidden test window. This test sends no chat request. If the Windows NSIS compiler fails after producing its archive, `node scripts/windows/build-setup.js` can wrap that x64 archive in an alternative .NET Framework setup. Setup's `--verify` option expands to temporary storage and checks the file hashes without installing anything.
+| Target | Output | Host requirements |
+| --- | --- | --- |
+| 🟦 Windows x64 | Per-user EXE | Windows PowerShell, English speech recognition, and a microphone for voice input. |
+| 🟪 macOS, Apple Silicon or Intel | DMG and ZIP | Grant Microphone, Screen Recording, Accessibility, and Input Monitoring for the features that need them. |
+| 🟩 Linux x64 | AppImage | Use X11 for global input and click markers. Chat remains available under Wayland. |
 
-## Daily use and privacy
+<details>
+<summary><b>Speech engines and browser reader</b></summary>
 
-- **Screen** adds a screenshot to your message. **Watch** is separate and checks for changes about once a minute. Both use your Claude account. Right-click the tray icon and choose **Pause** to stop watching and listening, discard a teaching session, and stop an active task.
-- **Voice** reads replies out loud. **Wake** listens locally for the name. Pressing the mic works with Wake off. Speech recognition and speech synthesis use local engines.
-- **Teach** records demonstration screenshots and click positions. Click the bolt to finish. Frames go to Claude for analysis. Avoid showing passwords and other sensitive information. Learned steps are saved under the profile's skills folder.
-- Desktop control needs approval for one step or the current task. **Esc** stops control. If Esc cannot be registered, control will stay off. Existing file editing preferences carry over. Commands do not get permanent approval.
-- Drop a recording into the input to insert its path. Ask for timestamps or a summary. Frames and transcript excerpts can go to Claude. Cached transcripts are kept in the local profile.
-- To use Raiku Reader, load the profile's `browser-extension` folder as an unpacked extension in Chrome, Edge, or Brave. Avoid loading both old and new readers at once. Use the toolbar icon to start or stop reading.
-- Text, screenshot content, task examples, and requested file content may go to Claude. Review permissions before granting control. The installed app stores local state in the Raiku profile under Windows Roaming AppData, macOS Application Support, or the Linux configuration directory.
+Windows setup downloads the speech engines and their models. On macOS and Linux, setup fetches the models. Install native [whisper-cli](https://github.com/ggml-org/whisper.cpp) and [Piper](https://github.com/rhasspy/piper) separately. Piper must accept `--model` and `--output_dir` and print a WAV path per sentence.
 
-## Local updates
+To ship those engines, place each executable and its runtime dependencies in `vendor/whisper/` or `vendor/piper/` before building. Otherwise put them on the destination machine's PATH, in `/opt/homebrew/bin`, `/usr/local/bin`, or `/usr/bin`. Wake starts off on fresh macOS and Linux profiles.
 
-Windows builds generate `version.json` with the installer name, architecture and SHA-256. To offer a newer build, place both files together in the Raiku profile's `updates` folder. The legacy Desktop/INVENTIONS/Jarvis/release folder is also checked. Legacy Jarvis can auto-start installers placed there, so use the Raiku folder for ordinary updates. Raiku checks at startup and every 30 minutes, while idle. The tray also has **Check for local updates**. Verify the source before choosing Install and restart. The checksum detects corruption and cannot authenticate a publisher.
+A local English system voice can read replies without Piper. Page reading requires Piper. For Raiku Reader, load the profile's `browser-extension` folder as an unpacked extension in Chrome, Edge, or Brave. Keep just one version of the reader enabled.
 
-macOS and Linux use native package replacement. A build for one platform cannot be installed on another.
+</details>
 
-## Verification scope
+<details>
+<summary><b>Windows installation, rollback and updates</b></summary>
 
-Windows x64 was used for development. Tests exercise local migration, update integrity, voice processing, mocked input, startup and cancellation on all three platform paths. The Windows renderer was checked in headless Chromium. Native Electron window launch, an actual user-profile upgrade, live Claude requests, real mic and mouse operation, and macOS and Linux packages need host testing.
+The standard Windows build uses NSIS. If the compiler fails after electron-builder has produced the x64 archive, run `node scripts/windows/build-setup.js` to create an alternate per-user .NET Framework installer. Its `--verify` option tests extraction and file hashes without installing.
 
-Voice and recognition engines are [Piper](https://github.com/rhasspy/piper) and [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Third-party packages and models retain their own licenses.
+The alternate setup is unsigned. It uses Windows tar.exe, needs about 1.6 GB free to install, and creates shortcuts to `%LOCALAPPDATA%\Programs\Raiku\1.1.1\Raiku.exe`. The optional local model needs additional disk space. Keep Jarvis closed while Raiku runs because they share a shortcut and a reader port.
+
+To return to the old app after a side-by-side installation, turn off **Start with Windows**, quit Raiku and reopen Jarvis. The alternate setup keeps application files separate from your profile. You can remove its versioned folder and Raiku shortcuts after quitting.
+
+To offer a newer Windows build, place the installer and generated `version.json` together in the Raiku profile's `updates` folder. Choose **Check for local updates** or wait for the next idle check. Raiku checks at startup and every 30 minutes. It verifies the target architecture and checksum before asking to install. Check the publisher independently.
+
+The old `Desktop/INVENTIONS/Jarvis/release` folder is also checked. Legacy Jarvis can launch an installer from there automatically. Use the Raiku updates folder for ordinary releases. On macOS and Linux, replace the native package.
+
+</details>
+
+## Privacy and controls
+
+> [!IMPORTANT]
+> **Screen** includes a screenshot with your messages. **Watch** separately checks for screen changes about once a minute. Text, screenshots, task demonstrations, and requested file content can go to Claude under your account. Enabling the local fallback still tries Claude first.
+
+- **Pause** stops watching and listening, cancels the active task, and discards any demonstration in progress.
+- **Esc** stops desktop control. Approve a single step or the current task. If Raiku cannot register Esc, it declines control.
+- **Teach** captures screenshots and click positions. Avoid displaying secrets. Learned instructions are stored in the profile's `skills` folder.
+- Voice recognition and speech playback run locally. Recording analysis can send transcript excerpts and frames to Claude. Transcripts are cached locally.
+- Settings, memory, and local models live in the Raiku profile under Windows Roaming AppData, macOS Application Support, or the Linux configuration directory.
+
+## Verification
+
+**52 automated tests** cover migration, release checks, simulated platform startup, speech processing, permission handling, cancellation, and 4B fallback behavior. Run `npm test` to repeat them. On a graphical desktop, run `npx --no-install electron scripts/ui-smoke.js` to exercise the renderer and preload without sending a chat request.
+
+The Windows x64 package passed extraction and file checks. Chromium rendered the panel shown above. The native llama.cpp connection was exercised with an existing 3B model. The Qwen3.5 4B download and real reply, native GUI launch, live Claude access, microphone and desktop control, and macOS and Linux packages still need host verification.
