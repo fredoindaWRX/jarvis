@@ -1,4 +1,4 @@
-// Dev check: drives a running Jarvis (started with --remote-debugging-port=9333) and saves screenshots.
+// Dev check: drives a running Raiku (started with --remote-debugging-port=9333) and saves screenshots.
 // Usage: node scripts/ui-check.js <output folder>
 const fs = require('fs');
 const path = require('path');

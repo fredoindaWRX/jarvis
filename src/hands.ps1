@@ -1,7 +1,7 @@
-# Jarvis's hands and eyes on the mouse (Windows user32).
+# Raiku's hands and eyes on the mouse (Windows user32).
 #   -Mode hands : reads one command per line on stdin, answers "OK ..." or "ERR ..." per line.
 #       pos | move X Y | click X Y left|right|double | scroll X Y NOTCHES (positive = down) | key ctrl+shift+s | type <base64 of UTF-8 text>
-#   -Mode clicks: prints "CLICK X Y" / "RCLICK X Y" whenever the user presses a mouse button (used while Jarvis is being shown a task).
+#   -Mode clicks: prints "CLICK X Y" / "RCLICK X Y" whenever the user presses a mouse button (used while Raiku is being shown a task).
 # Coordinates are physical screen pixels.
 param([string]$Mode = 'hands')
 

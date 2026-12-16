@@ -1,6 +1,6 @@
-// Jarvis Reader, the part that lives in the page.
-// It gives Jarvis the sentences of the page, then highlights the sentence and word he is speaking and scrolls along.
-// Jarvis reports which sentence is sounding and how long its sound lasts; the word inside it is estimated from that.
+// Raiku Reader, the part that lives in the page.
+// It gives Raiku the sentences of the page, then highlights the sentence and word he is speaking and scrolls along.
+// Raiku reports which sentence is sounding and how long its sound lasts; the word inside it is estimated from that.
 (() => {
   if (window.top !== window || !window.CSS || !CSS.highlights || typeof Highlight !== 'function') return;
 
@@ -8,8 +8,8 @@
   const BLOCKS = 'p,li,h1,h2,h3,h4,h5,h6,td,th,blockquote,dt,dd,figcaption,pre,summary,label';
   const MAX_SENTENCES = 1500;
 
-  let session = null; // { id, sentences: [{ text, range, words: [{ range, until }], block }] } while Jarvis reads this page
-  let now = null; // the latest report from Jarvis: { id, index, startedAt, durationMs }
+  let session = null; // { id, sentences: [{ text, range, words: [{ range, until }], block }] } while Raiku reads this page
+  let now = null; // the latest report from Raiku: { id, index, startedAt, durationMs }
   let shownSentence = -1;
   let shownWord = -1;
 
@@ -180,12 +180,12 @@
     requestAnimationFrame(frame);
   }
 
-  // ---------- staying in touch with Jarvis ----------
+  // ---------- staying in touch with Raiku ----------
   async function tick() {
     let wait = 1000;
     if (document.visibilityState === 'visible') {
       const answer = await ask('poll');
-      if (!answer) wait = 4000; // Jarvis is not running
+      if (!answer) wait = 4000; // Raiku is not running
       else {
         if (answer.want) await start(answer.want.from);
         else if (session) {

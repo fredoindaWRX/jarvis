@@ -1,4 +1,4 @@
-// Jarvis's own tools, on top of the ones Claude Code brings: seeing and controlling the screen, watching a
+// Raiku's own tools, on top of the ones Claude Code brings: seeing and controlling the screen, watching a
 // recording, and being shown a task. `kind` decides the approval: 'read' tools run freely, 'hands' tools (anything
 // that moves the mouse or types) need the user's go-ahead for the task.
 const hands = require('./hands');
@@ -13,6 +13,7 @@ const words = (text) => ({ type: 'text', text });
  * Returns a function taking zod and giving the tool definitions.
  */
 function build(ctx) {
+  return (z) => {
   let view = null; // the screenshot the model last saw: click coordinates refer to it
 
   async function look(label, screenNumber) {
@@ -23,13 +24,13 @@ function build(ctx) {
   }
   function point(x, y) {
     if (!view) throw new Error('Take a screenshot first, so the coordinates mean something.');
-    if (x < 0 || y < 0 || x > view.width || y > view.height) throw new Error(`(${x}, ${y}) is outside the ${view.width} x ${view.height} screenshot.`);
+    if (x < 0 || y < 0 || x >= view.width || y >= view.height || !Number.isFinite(x) || !Number.isFinite(y)) throw new Error(`(${x}, ${y}) is outside the ${view.width} x ${view.height} screenshot.`);
     return view.toScreen(x, y);
   }
   const fail = (err) => ({ content: [words('That did not work: ' + String(err && err.message ? err.message : err))], isError: true });
-  const safely = (fn) => async (args) => { try { return { content: await fn(args) }; } catch (err) { return fail(err); } };
+  const safely = (fn) => async (args) => { try { ctx.ensureActive(); return { content: await fn(args) }; } catch (err) { return fail(err); } };
 
-  return (z) => [
+  return [
     {
       name: 'screenshot', kind: 'read',
       description: 'Look at the user\'s screen as it is right now. Do this before clicking, and whenever you need to check what happened.',
@@ -59,7 +60,7 @@ function build(ctx) {
     },
     {
       name: 'press_key', kind: 'hands',
-      description: 'Press a key or a combination, such as "enter", "tab", "ctrl+s", "alt+tab", "ctrl+shift+t", "win", "f5", "down". Returns a new screenshot.',
+      description: 'Press a key or a combination, such as "enter", "tab", "ctrl+s", "cmd+s" on macOS, "alt+tab", "ctrl+shift+t", "win", "f5", "down". Returns a new screenshot.',
       shape: { keys: z.string() },
       handler: safely(async ({ keys }) => {
         await ctx.pressingEscape(/esc/i.test(keys), () => hands.key(keys));
@@ -99,14 +100,15 @@ function build(ctx) {
     },
     {
       name: 'start_teaching', kind: 'read',
-      description: 'Start watching the user carry out a task on their screen so you can learn it and repeat it later. Use it when they say something like "watch me do this" or "let me show you how". Watching begins when your reply ends, and stops when the user says "Jarvis" or clicks the orb.',
+      description: 'Start watching the user carry out a task on their screen so you can learn it and repeat it later. Use it when they say something like "watch me do this" or "let me show you how". Watching begins when your reply ends, and stops when the user says "Raiku" or clicks the lightning bolt.',
       shape: {},
       handler: safely(async () => {
         ctx.teachAfterThisReply();
-        return [words('Watching starts as soon as this reply ends. Tell the user, in one short sentence, to go ahead, and to say "Jarvis" or click the orb when they have finished. Say nothing else.')];
+        return [words('Watching starts as soon as this reply ends. Tell the user, in one short sentence, to go ahead, and to say "Raiku" or click the lightning bolt when they have finished. Say nothing else.')];
       }),
     },
   ];
+  };
 }
 
 module.exports = { build };

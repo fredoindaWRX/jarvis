@@ -1,6 +1,6 @@
-// Carries messages between the page and Jarvis. Pages are not allowed to reach this PC's own
-// address themselves; the extension is, and only at Jarvis's port.
-const JARVIS = 'http://127.0.0.1:47821';
+// Carries messages between the page and Raiku. Pages are not allowed to reach this PC's own
+// address themselves; the extension is, and only at Raiku's port.
+const RAIKU = 'http://127.0.0.1:47821';
 const ROUTES = { poll: ['GET', '/poll'], read: ['POST', '/read'], stop: ['POST', '/stop'] };
 
 chrome.runtime.onMessage.addListener((message, _sender, respond) => {
@@ -9,9 +9,9 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
   const [method, path] = route;
   const headers = { 'X-Jarvis': '1' };
   if (method === 'POST') headers['Content-Type'] = 'application/json';
-  fetch(JARVIS + path, { method, headers, body: method === 'POST' ? JSON.stringify(message.body || {}) : undefined })
+  fetch(RAIKU + path, { method, headers, body: method === 'POST' ? JSON.stringify(message.body || {}) : undefined })
     .then((res) => res.json())
-    .then((data) => respond({ data }), () => respond({ data: null })); // null: Jarvis is not running
+    .then((data) => respond({ data }), () => respond({ data: null })); // null: Raiku is not running
   return true; // the answer comes later
 });
 

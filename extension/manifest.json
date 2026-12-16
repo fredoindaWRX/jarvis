@@ -1,16 +1,28 @@
 {
   "manifest_version": 3,
-  "name": "Jarvis Reader",
-  "version": "1.0.0",
-  "description": "Lets Jarvis read the open page aloud, highlighting each word and scrolling along. Talks only to Jarvis on this PC.",
-  "host_permissions": ["http://127.0.0.1:47821/*"],
-  "background": { "service_worker": "background.js" },
-  "action": { "default_title": "Jarvis: read this page aloud (click again to stop)" },
+  "name": "Raiku Reader",
+  "version": "1.1.0",
+  "description": "Lets Raiku read the open page aloud, highlighting each word and scrolling along. Talks only to Raiku on this PC.",
+  "host_permissions": [
+    "http://127.0.0.1:47821/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Raiku: read this page aloud (click again to stop)"
+  },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
-      "css": ["content.css"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
       "run_at": "document_idle"
     }
   ]

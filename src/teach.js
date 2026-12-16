@@ -16,6 +16,7 @@ function recorder(ctx) {
   function grab(click) {
     const mine = rec;
     mine.chain = mine.chain.then(async () => {
+      if (rec !== mine) return;
       const view = await ctx.captureView().catch(() => null);
       if (!view || rec !== mine) return;
       const print = ctx.fingerprint(view.image);
@@ -47,6 +48,14 @@ function recorder(ctx) {
       rec.timer = setInterval(() => grab(null), 2500);
       grab(null);
     },
+    cancel() {
+      const mine = rec;
+      rec = null;
+      if (!mine) return;
+      clearInterval(mine.timer);
+      mine.stopClicks();
+      mine.frames = [];
+    },
     /** Stops and returns the pictures to learn from, oldest first. */
     async stop() {
       if (!rec) return [];
@@ -54,6 +63,7 @@ function recorder(ctx) {
       clearInterval(mine.timer);
       mine.stopClicks();
       await grab(null); // how things looked at the end
+      if (rec !== mine) return [];
       rec = null;
       const sample = (list, n) => (list.length <= n ? list : Array.from({ length: n }, (_, i) => list[Math.round(i * (list.length - 1) / (n - 1))]));
       const clicks = sample(mine.frames.filter((f) => f.click), MAX_SHOWN - 4);

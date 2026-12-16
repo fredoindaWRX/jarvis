@@ -1,4 +1,4 @@
-# Downloads the speech engines Jarvis uses into vendor/ (about 270 MB) and checks every download.
+# Downloads the speech engines Raiku uses into vendor/ (about 270 MB) and checks every download.
 # Piper gives him his voice; Whisper turns speech into text. Both run entirely on this PC.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -33,4 +33,4 @@ Get-Checked $voice (Join-Path $piper 'en_GB-alan-medium.onnx') '0a309668932205e7
 Get-Checked ($voice + '.json') (Join-Path $piper 'en_GB-alan-medium.onnx.json') 'c0f0d124e5895c00e7c03b35dcc8287f319a6998a365b182deb5c8e752ee8c1e'
 
 Remove-Item $temp -Recurse -Force
-Write-Host 'Done. Jarvis can hear and speak.'
+Write-Host 'Done. Raiku can hear and speak.'

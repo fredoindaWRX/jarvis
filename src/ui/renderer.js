@@ -5,6 +5,9 @@ const input = $('input');
 const statusEl = $('status');
 let settings = {};
 let busy = false;
+let teaching = false;
+let voiceState = 'idle';
+let activity = '';
 let toastTimer = null;
 
 // ---------- orb artwork ----------
@@ -14,7 +17,7 @@ for (const el of document.querySelectorAll('.orb')) el.appendChild($('orb-art').
 function draggable(el, onClick) {
   let start = null;
   el.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || e.target.closest('.tools')) return;
+    if (e.button !== 0 || e.target.closest('.window-actions')) return;
     start = { sx: e.screenX, sy: e.screenY, ox: e.screenX - window.screenX, oy: e.screenY - window.screenY, moved: false };
     el.setPointerCapture(e.pointerId);
   });
@@ -29,8 +32,13 @@ function draggable(el, onClick) {
     start = null;
     if (wasClick && onClick) onClick();
   });
+  el.addEventListener('pointercancel', () => { start = null; });
+  el.addEventListener('lostpointercapture', () => { start = null; });
 }
 draggable($('orb'), () => window.jarvis.setState('panel'));
+$('orb').addEventListener('click', (e) => {
+  if (e.detail === 0) window.jarvis.setState('panel'); // keyboard or assistive technology
+});
 draggable($('header'), null);
 $('t-min').addEventListener('click', () => window.jarvis.setState('orb'));
 
@@ -55,7 +63,20 @@ function add(kind, text, html) {
   return el;
 }
 function showEmpty() {
-  messages.innerHTML = '<div class="empty"><b>At your service.</b><br>Ask me anything about what you’re working on.<br>Say “Jarvis”, press the mic, or type.<br>Alt+J opens and hides me.</div>';
+  messages.innerHTML = `<div class="empty">
+    <h1>What are you working on?</h1>
+    <p id="empty-hint"></p>
+    <p>Drop a recording here to ask about it.</p>
+    <p class="shortcut"><kbd>Alt + J</kbd> &nbsp; Show or hide Raiku</p>
+  </div>`;
+  updateHint();
+}
+function updateHint() {
+  const hint = $('empty-hint');
+  if (!hint) return;
+  if (settings.paused) hint.textContent = 'Type a message or resume from the tray.';
+  else if (voiceState === 'error') hint.textContent = 'Type a message to get started.';
+  else hint.textContent = settings.wakeWord ? 'Say “Raiku”, use the mic, or type a message.' : 'Use the mic or type a message.';
 }
 showEmpty();
 
@@ -88,25 +109,31 @@ function speak(text) {
 }
 function silence() {
   audioQueue.length = 0;
-  if (playing) { const audio = playing; playing = null; audio.pause(); }
-  speechSynthesis.cancel();
+  if (playing) { const audio = playing; playing = null; audio.pause(); URL.revokeObjectURL(audio.src); }
+  window.speechSynthesis?.cancel();
 }
 function stopSpeaking() {
   window.jarvis.stopSpeech();
   silence();
 }
-// Only used when the natural voice is unavailable: the built-in Windows voice.
+// Only fall back to a local system voice. A default voice may use a cloud service.
 function pickVoice() {
-  const voices = speechSynthesis.getVoices();
+  const voices = (window.speechSynthesis?.getVoices() || []).filter((v) => v.localService);
   return voices.find((v) => /George|Ryan|en-GB/i.test(v.name + v.lang)) || voices.find((v) => /^en/i.test(v.lang)) || null;
 }
 function speakWithSystemVoice(text) {
-  const u = new SpeechSynthesisUtterance(text);
   const v = pickVoice();
-  if (v) u.voice = v;
+  if (!v) {
+    if (!messages.querySelector('.no-voice')) add('note no-voice', 'Install a local English voice to hear replies.');
+    return;
+  }
+  const u = new SpeechSynthesisUtterance(text.replace(/\bRaiku\b/gi, 'Rye-koo'));
+  u.voice = v;
   u.rate = 1.05;
   speechSynthesis.speak(u);
 }
+// Chromium may populate the voice list asynchronously.
+window.speechSynthesis?.getVoices();
 
 // ---------- sending ----------
 function send() {
@@ -120,34 +147,83 @@ function send() {
 }
 $('send').addEventListener('click', send);
 input.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    if (!busy && !e.repeat) send();
+  }
 });
-input.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 110) + 'px'; });
-$('mic').addEventListener('click', () => { stopSpeaking(); window.jarvis.listen(); statusEl.textContent = 'Getting the microphone…'; });
+function resizeInput() { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight + 2, 110) + 'px'; }
+input.addEventListener('input', resizeInput);
+$('mic').addEventListener('click', () => {
+  stopSpeaking();
+  window.jarvis.listen();
+  statusEl.textContent = 'Starting microphone…';
+});
 $('t-teach').addEventListener('click', () => { stopSpeaking(); window.jarvis.teach(); });
-// Dropping a file on Jarvis puts its location in the message box, ready for "watch this" or "what is this?"
+// Dropping a file on Raiku puts its location in the message box, ready for "watch this" or "what is this?"
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => {
   e.preventDefault();
   const paths = [...(e.dataTransfer?.files || [])].map((f) => window.jarvis.pathFor(f)).filter(Boolean);
   if (!paths.length) return;
   input.value = (input.value ? input.value.trimEnd() + ' ' : '') + paths.map((p) => '"' + p + '"').join(' ') + ' ';
+  resizeInput();
   input.focus();
 });
-$('t-new').addEventListener('click', () => { window.jarvis.newChat(); showEmpty(); statusEl.textContent = 'New conversation'; });
+$('t-new').addEventListener('click', () => {
+  stopSpeaking();
+  window.jarvis.newChat();
+  showEmpty();
+  input.focus();
+});
 
 // ---------- toggles ----------
+function renderControls() {
+  const paused = !!settings.paused;
+  const watching = !!settings.watch && !paused;
+  const listening = voiceState === 'listening' && !paused;
+  const takingVoice = listening || voiceState === 'transcribing';
+  body.classList.toggle('watching', watching);
+  body.classList.toggle('listening', listening);
+  body.classList.toggle('teaching', teaching && !paused);
+  body.classList.toggle('busy', busy);
+  for (const btn of document.querySelectorAll('.tool[data-key]')) {
+    const key = btn.dataset.key;
+    btn.disabled = paused && (key === 'watch' || key === 'wakeWord');
+    const on = !!settings[key] && !btn.disabled;
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', String(on));
+  }
+  $('t-teach').classList.toggle('on', teaching && !paused);
+  $('t-teach').setAttribute('aria-pressed', String(teaching && !paused));
+  $('t-teach').disabled = paused || busy || takingVoice;
+  $('mic').disabled = paused || busy || takingVoice;
+  $('t-new').disabled = busy || teaching || takingVoice;
+  $('send').title = busy ? 'Stop' : 'Send';
+  $('send').setAttribute('aria-label', $('send').title);
+  let label = watching ? 'Watching your screen' : 'Standing by';
+  if (voiceState === 'error') label = 'Microphone unavailable';
+  if (teaching) label = 'Learning your task';
+  if (listening) label = 'Listening…';
+  if (voiceState === 'transcribing') label = 'Transcribing…';
+  if (busy) label = activity || 'Thinking…';
+  if (paused) label = busy ? 'Paused · ' + label : 'Paused · Resume from the tray';
+  statusEl.textContent = label;
+  statusEl.title = label;
+  updateHint();
+}
 function applySettings(s) {
   if (settings.speak && !s.speak) stopSpeaking();
+  if (s.paused) { teaching = false; voiceState = 'idle'; }
   settings = s;
-  for (const btn of document.querySelectorAll('.tool[data-key]')) btn.classList.toggle('on', !!s[btn.dataset.key]);
-  body.classList.toggle('watching', !!s.watch && !s.paused);
-  if (!busy) statusEl.textContent = s.paused ? 'Paused' : s.watch ? 'Watching your screen' : 'Standing by';
+  renderControls();
 }
 for (const btn of document.querySelectorAll('.tool[data-key]')) {
   btn.addEventListener('click', () => window.jarvis.setSetting(btn.dataset.key, !settings[btn.dataset.key]));
 }
-window.jarvis.getSettings().then(applySettings);
+window.jarvis.getSettings().then((s) => {
+  if (!Object.keys(settings).length) applySettings(s);
+});
 
 // ---------- suggestion bubble ----------
 function hideToast() {
@@ -164,21 +240,25 @@ function permissionCard({ id, tool, summary, canAlways }) {
   messages.querySelector('.empty')?.remove();
   const card = document.createElement('div');
   card.className = 'permit';
+  card.setAttribute('role', 'group');
+  card.setAttribute('aria-label', 'Permission request');
   if (tool === 'hands') {
-    card.innerHTML = `<div class="what">JARVIS WANTS TO USE YOUR MOUSE AND KEYBOARD</div><div class="detail"></div>
+    card.innerHTML = `<div class="what">RAIKU WANTS TO USE YOUR MOUSE AND KEYBOARD</div><div class="detail"></div>
       <div class="hint">I'll tuck myself away while I work. Press Esc at any time to stop me.</div>
       <div class="row"><button class="yes" data-a="task">Allow for this task</button><button data-a="allow">Just this step</button><button data-a="deny">Deny</button></div>`;
     summary = 'First step: ' + summary;
   } else
-  card.innerHTML = `<div class="what">JARVIS WANTS TO USE: ${escapeHtml(tool.toUpperCase())}</div><div class="detail"></div>
+  card.innerHTML = `<div class="what">RAIKU WANTS TO USE: ${escapeHtml(tool.toUpperCase())}</div><div class="detail"></div>
     <div class="row"><button class="yes" data-a="allow">Allow</button>${canAlways ? '<button data-a="always">Always allow</button>' : ''}<button data-a="deny">Deny</button></div>`;
   card.querySelector('.detail').textContent = summary;
   card.addEventListener('click', (e) => {
     const answer = e.target.dataset?.a;
-    if (!answer) return;
+    if (!answer || card.classList.contains('done')) return;
     window.jarvis.permissionReply(id, answer);
     card.classList.add('done');
     card.querySelector('.what').textContent += answer === 'deny' ? ' — DENIED' : ' — ALLOWED';
+    activity = '';
+    renderControls();
   });
   messages.appendChild(card);
   messages.scrollTop = messages.scrollHeight;
@@ -194,27 +274,39 @@ window.jarvis.onEvent((ev) => {
     case 'settings': applySettings(ev.settings); break;
     case 'busy':
       busy = ev.busy;
-      body.classList.toggle('busy', busy);
-      $('send').textContent = busy ? '■' : '➤';
-      $('send').title = busy ? 'Stop' : 'Send';
-      statusEl.textContent = busy ? 'Thinking…' : settings.watch ? 'Watching your screen' : 'Standing by';
+      activity = '';
+      if (!busy) {
+        for (const card of messages.querySelectorAll('.permit:not(.done)')) {
+          card.classList.add('done');
+          card.querySelector('.what').textContent += ' — CANCELED';
+        }
+      }
+      renderControls();
       break;
     case 'user': add('user', ev.text); break;
     case 'text': add('jarvis', null, renderMarkdown(ev.text)); speak(ev.text); break;
-    case 'tool': add('note', `▸ ${ev.tool}: ${ev.summary}`); statusEl.textContent = `Using ${ev.tool}…`; break;
+    case 'tool':
+      add('note', ev.summary ? `${ev.tool} · ${ev.summary}` : ev.tool);
+      activity = `Using ${ev.tool}…`;
+      renderControls();
+      break;
     case 'audio': if (settings.speak || ev.tag) { audioQueue.push({ wav: ev.wav, tag: ev.tag }); playNext(); } break;
     case 'quiet': silence(); break;
     case 'say': if (settings.speak) speakWithSystemVoice(ev.text); break;
     case 'error': add('error', ev.message); break;
-    case 'note': add('note', ev.text); statusEl.textContent = ev.text; break;
+    case 'note': add('note', ev.text); activity = ev.text; renderControls(); break;
     case 'detail': add('jarvis', null, renderMarkdown(ev.text)); break; // shown, not spoken
     case 'teach':
-      body.classList.toggle('teaching', ev.on);
-      $('t-teach').classList.toggle('on', ev.on);
-      statusEl.textContent = ev.on ? 'Watching you work…' : 'Standing by';
+      teaching = ev.on && !settings.paused;
+      renderControls();
       break;
-    case 'permission': permissionCard(ev); break;
+    case 'permission':
+      permissionCard(ev);
+      activity = 'Waiting for your approval';
+      renderControls();
+      break;
     case 'suggestion':
+      if (settings.paused) break;
       add('jarvis suggestion', null, renderMarkdown(ev.text));
       $('toast-text').textContent = ev.text;
       speak(ev.text);
@@ -222,11 +314,9 @@ window.jarvis.onEvent((ev) => {
       toastTimer = setTimeout(hideToast, 20000);
       break;
     case 'voice':
-      body.classList.toggle('listening', ev.status === 'listening');
-      if (ev.status === 'listening') statusEl.textContent = 'Listening…';
-      else if (ev.status === 'transcribing') statusEl.textContent = 'Working out what you said…';
-      else if (ev.status === 'error') { statusEl.textContent = 'Microphone unavailable'; add('note', 'Voice input: ' + ev.message); }
-      else if (!busy) statusEl.textContent = 'Standing by';
+      voiceState = settings.paused ? 'idle' : ev.status;
+      if (voiceState === 'error') add('note', 'Voice input: ' + ev.message);
+      renderControls();
       break;
   }
 });

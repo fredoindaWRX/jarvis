@@ -1,83 +1,57 @@
-# Jarvis
+# Raiku 1.1.0
 
-An always-on desktop assistant for Windows, powered by Claude. He sits in the corner of your screen as a small orb. Say "Jarvis" or press **Alt+J** and talk to him.
+Raiku (RYE-koo) is the desktop assistant formerly named Jarvis. Click the lightning bolt or press **Alt+J** to open the panel. Type a message, press the mic, or turn on **Wake** and say “Hey Raiku.” The old “Hey Jarvis” phrase also works.
 
-## What he can do
+## Windows upgrade from Jarvis
 
-- **See your screen.** When you ask something, he looks at the screen you're on, so you don't have to explain what you're looking at.
-- **Use your mouse and keyboard.** He asks first, and you can stop him any time with **Esc**. He uses your real pointer, so let him finish before you take it back.
-- **Work on files and run commands.** He asks before changing files or running anything.
-- **Talk and listen.** Your speech is turned into text, and his voice is made, right on your PC.
-- **Watch recordings.** Give him a video or sound file and he can tell you what was said and shown, and when.
-- **Learn tasks.** Say "watch me do this", do it once, and he writes up the steps so he can repeat it.
-- **Remember things.** Tell him a preference and he keeps it in a plain text file you can edit.
-- **Read web pages aloud**, highlighting as he goes, with the optional browser extension.
+1. Quit Jarvis from the tray. Leave the existing Jarvis folder in place.
+2. Run the unsigned Raiku installer. The alternate per-user setup installs to `%LOCALAPPDATA%\Programs\Raiku\1.1.0`. It adds desktop and Start menu shortcuts. It needs about 1.6 GB free while installing and Windows' built-in tar.exe.
+3. Choose **Open Raiku**. First launch copies settings, memory, and learned Markdown tasks into `%APPDATA%\Raiku`, without replacing files already there. The old profile stays in place. Check your Watch, Screen, Voice, and Wake toggles.
+4. Use your existing Claude Code sign-in. To sign in again from a source checkout run `npm run login`. The assistant uses your Claude account and usage limits.
 
-## What you need
+The alternate installer keeps the Jarvis executable so you can quit Raiku and reopen Jarvis. Run one at a time because they share a shortcut and reader port. Before retiring the alternate installation, turn off Start with Windows in the tray, quit, and remove its versioned app folder and Raiku shortcuts. Retain the separate profile if you want your settings and memory.
 
-- 64-bit Windows 10 or 11, with a microphone if you want to talk to him
-- [Node.js](https://nodejs.org) 22.12 or newer
-- Your own Claude account. His usage counts against your plan.
+## Native builds
 
-## Setup
+Use Node.js 22.12 or later with npm. Build on the operating system and CPU you want to run. The checked-in lockfile includes per-platform Claude binaries.
 
-Open a terminal in this folder and run these one at a time:
+| Host | Build output | Local requirements |
+| --- | --- | --- |
+| Windows x64 | Per-user NSIS installer | Windows PowerShell and English speech recognition. Setup fetches Piper and Whisper. |
+| macOS, Apple Silicon or Intel | DMG and ZIP | Allow Microphone for speech, Screen Recording for capture, Accessibility for control, and Input Monitoring for click markers. |
+| Linux x64 | AppImage | X11 for desktop control and click markers. A Wayland session can use chat, but global pointer and keyboard commands are disabled. |
 
-```
+```sh
 npm ci
 npm run setup
+node scripts/check-host.js
+npm test
 npm run login
 npm start
 ```
 
-`setup` downloads the speech engines, about 270 MB. `login` opens Claude's sign-in page; skip it if you already use Claude Code on this PC.
+For **macOS and Linux**, setup downloads the checked English voice and transcription model. Install native whisper.cpp and Piper separately. The executables must be called `whisper-cli` and `piper`. Use the Piper command line that supports `--model` and `--output_dir` and prints a WAV path per sentence. Put executables and their runtime dependencies in `vendor/whisper/` and `vendor/piper/` before packaging to ship them with the app. Otherwise install them on each destination computer on PATH or in /usr/local/bin, /opt/homebrew/bin or /usr/bin. Setup and the host check report missing dependencies. Wake is off by default on new macOS and Linux profiles. A local English system voice can read replies without Piper. Reading browser pages requires Piper. Audio recognition and video transcripts require Whisper.
 
-### Install him like a normal app
+Run `npm run pack` for an unpacked application or `npm run build` for native packages in `release/`. Use `npx --no-install electron scripts/ui-smoke.js` on a graphical desktop to check the real preload and controls in a hidden test window. This test sends no chat request. If the Windows NSIS compiler fails after producing its archive, `node scripts/windows/build-setup.js` can wrap that x64 archive in an alternative .NET Framework setup. Setup's `--verify` option expands to temporary storage and checks the file hashes without installing anything.
 
-```
-npm run build
-```
+## Daily use and privacy
 
-Then run the `Jarvis-Setup` file in the `release` folder. Windows may warn that the publisher is unknown, because the installer isn't signed. Once installed he starts with Windows, which you can turn off from his tray icon.
+- **Screen** adds a screenshot to your message. **Watch** is separate and checks for changes about once a minute. Both use your Claude account. Right-click the tray icon and choose **Pause** to stop watching and listening, discard a teaching session, and stop an active task.
+- **Voice** reads replies out loud. **Wake** listens locally for the name. Pressing the mic works with Wake off. Speech recognition and speech synthesis use local engines.
+- **Teach** records demonstration screenshots and click positions. Click the bolt to finish. Frames go to Claude for analysis. Avoid showing passwords and other sensitive information. Learned steps are saved under the profile's skills folder.
+- Desktop control needs approval for one step or the current task. **Esc** stops control. If Esc cannot be registered, control will stay off. Existing file editing preferences carry over. Commands do not get permanent approval.
+- Drop a recording into the input to insert its path. Ask for timestamps or a summary. Frames and transcript excerpts can go to Claude. Cached transcripts are kept in the local profile.
+- To use Raiku Reader, load the profile's `browser-extension` folder as an unpacked extension in Chrome, Edge, or Brave. Avoid loading both old and new readers at once. Use the toolbar icon to start or stop reading.
+- Text, screenshot content, task examples, and requested file content may go to Claude. Review permissions before granting control. The installed app stores local state in the Raiku profile under Windows Roaming AppData, macOS Application Support, or the Linux configuration directory.
 
-### Reading web pages aloud (optional)
+## Local updates
 
-Start Jarvis once. In Chrome, Edge or Brave, open the extensions page, turn on **Developer mode**, choose **Load unpacked** and pick `%APPDATA%\Jarvis\browser-extension`.
+Windows builds generate `version.json` with the installer name, architecture and SHA-256. To offer a newer build, place both files together in the Raiku profile's `updates` folder. The legacy Desktop/INVENTIONS/Jarvis/release folder is also checked. Legacy Jarvis can auto-start installers placed there, so use the Raiku folder for ordinary updates. Raiku checks at startup and every 30 minutes, while idle. The tray also has **Check for local updates**. Verify the source before choosing Install and restart. The checksum detects corruption and cannot authenticate a publisher.
 
-## Using him
+macOS and Linux use native package replacement. A build for one platform cannot be installed on another.
 
-| Do this | To |
-| --- | --- |
-| Say "Jarvis", or press Alt+J | Talk to him |
-| Press Esc | Stop him while he's using the mouse and keyboard |
-| Right-click the tray icon | Change settings, pause him or quit |
+## Verification scope
 
-Settings you'll find in the tray menu:
+Windows x64 was used for development. Tests exercise local migration, update integrity, voice processing, mocked input, startup and cancellation on all three platform paths. The Windows renderer was checked in headless Chromium. Native Electron window launch, an actual user-profile upgrade, live Claude requests, real mic and mouse operation, and macOS and Linux packages need host testing.
 
-- **Show Jarvis my screen when I ask** is on by default. Turn it off and he stops getting a picture with each message.
-- **Watch mode** is off by default. When it's on, he checks your screen about once a minute and speaks up if he spots something useful. This uses more of your Claude plan.
-
-## Privacy
-
-What you type or say (as text), and screenshots when he needs them, go to Claude under your own account. So do the files he reads for you. Audio stays on your PC.
-
-His memory, settings and learned tasks are stored in `%APPDATA%\Jarvis`, not in this folder.
-
-## Making him yours
-
-His personality and rules are in the `persona` function in `src/agent.js`. Change the text, restart him, and he'll act on it.
-
-| File | What it does |
-| --- | --- |
-| `src/agent.js` | Personality, rules and the connection to Claude |
-| `src/main.js` | Window, tray, voice, settings and the page reader |
-| `src/tools.js`, `src/hands.*` | Screen, mouse and keyboard |
-| `src/teach.js` | Learning a task by watching |
-| `src/video.js`, `src/media/` | Watching recordings |
-| `src/voice.ps1` | Listening for his name |
-| `src/ui/` | How he looks |
-| `extension/` | Browser page reader |
-
-## Credits
-
-Voice by [Piper](https://github.com/rhasspy/piper), speech recognition by [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Both are downloaded from their official releases during setup and have their own licenses.
+Voice and recognition engines are [Piper](https://github.com/rhasspy/piper) and [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Third-party packages and models retain their own licenses.

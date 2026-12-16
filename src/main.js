@@ -8,9 +8,13 @@ const agent = require('./agent');
 const hands = require('./hands');
 const tools = require('./tools');
 const teach = require('./teach');
-const pkg = require('../package.json');
+const { dialog } = require('electron');
+const { isWindows, osLabel, localEngine, displayMapping, asDip } = require('./platform');
+const profile = require('./profile');
+const updates = require('./updates');
+const canAutostart = isWindows || process.platform === 'darwin';
 
-if (!app.requestSingleInstanceLock()) app.quit();
+if (!app.requestSingleInstanceLock()) { app.quit(); return; }
 
 const SIZES = { orb: [96, 96], toast: [400, 132], panel: [420, 620] };
 const WATCH_EVERY_MS = 60_000;
@@ -26,28 +30,54 @@ let signInWarned = false;
 const recentSuggestions = [];
 const pendingPermissions = new Map();
 let permissionSeq = 0;
-let handsActive = false;   // Jarvis has been allowed to work the mouse and keyboard for the task in hand
+let handsActive = false;   // Raiku has been allowed to work the mouse and keyboard for the task in hand
 let turnDisplayId = null;  // the screen he is working on during this reply
 let teachAfterTurn = false;
+
+let watchController;
+let portableVoice;
+let voiceGeneration = 0;
+let listening = false;
+function applyLoginSetting() {
+  if (!app.isPackaged || !canAutostart) return;
+  try {
+    if (isWindows) app.setLoginItemSettings({ openAtLogin: false, name: 'electron.app.Jarvis' });
+    app.setLoginItemSettings({ openAtLogin: !!settings.openAtLogin });
+  } catch (err) { console.warn('Login setting:', err.message); }
+}
 
 // ---------- settings ----------
 const userDir = () => app.getPath('userData');
 const settingsFile = () => path.join(userDir(), 'settings.json');
 const memoryFile = () => path.join(userDir(), 'memory.md');
 const voiceDir = () => path.join(userDir(), 'voice');
-let settings = { watch: false, includeScreen: true, speak: true, wakeWord: true, openAtLogin: true, paused: false, sessionId: null, anchor: null, alwaysAllow: [] };
+let settings = { watch: false, includeScreen: true, speak: true, wakeWord: isWindows, openAtLogin: isWindows, paused: false, sessionId: null, anchor: null, alwaysAllow: [] };
 
 function loadSettings() {
-  try { settings = { ...settings, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; } catch {}
+  if (fs.existsSync(settingsFile())) settings = profile.parseSettings(settings, JSON.parse(fs.readFileSync(settingsFile(), 'utf8')));
 }
 function saveSettings() {
-  try { fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch {}
+  try { profile.save(settingsFile(), settings); } catch (err) { emit({type: 'error', message: 'Could not save settings. ' + err.message}); }
 }
 function setSetting(key, value) {
   settings[key] = value;
   saveSettings();
-  if (key === 'openAtLogin' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!value });
-  if (key === 'wakeWord' || key === 'paused' || key === 'speak') syncWakeFlag();
+  if (key === 'openAtLogin') applyLoginSetting();
+  if ((key === 'watch' && !value) || settings.paused) watchController?.abort();
+  if (key === 'paused' && value) {
+    stopNow();
+    clearTimeout(teachTimer);
+    clearTimeout(lessonTimer);
+    lesson = null;
+    recorder.cancel();
+    emit({type: 'teach', on:false});
+    stopSpeech();
+    emit({type:'quiet'});
+  }
+  if (key === 'wakeWord' || key === 'paused') {
+    stopVoice();
+    if (!settings.paused) startVoice();
+  } else if (key === 'speak') syncWakeFlag();
   emit({ type: 'settings', settings });
   buildTray();
 }
@@ -76,7 +106,9 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });
   win.setAlwaysOnTop(true, 'screen-saver');
-  win.setContentProtection(true); // Windows leaves Jarvis out of screen captures, so he never has to hide for one
+  if (process.platform !== 'linux') win.setContentProtection(true); // Windows leaves Raiku out of screen captures, so he never has to hide for one
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
   win.loadFile(path.join(__dirname, 'ui', 'index.html'));
   win.once('ready-to-show', () => applyState('orb'));
 }
@@ -85,20 +117,15 @@ function createWindow() {
 // A picture of one screen (the one the pointer is on, unless a display is named), with the way to turn a point
 // of the picture into a point of the real screen and back.
 async function captureView(displayId) {
-  const display = screen.getAllDisplays().find((d) => d.id === displayId) || screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const displays = screen.getAllDisplays();
+  const display = displays.find((d) => d.id === displayId) || screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const pxW = display.size.width * display.scaleFactor;
   const pxH = display.size.height * display.scaleFactor;
   const scale = Math.min(1, 1600 / pxW);
   const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: Math.round(pxW * scale), height: Math.round(pxH * scale) } });
-  const src = sources.find((s) => s.display_id === String(display.id)) || sources[0];
+  const src = sources.find((s) => s.display_id === String(display.id)) || (displays.length === 1 ? sources[0] : null);
   if (!src || src.thumbnail.isEmpty()) return null;
-  const k = src.thumbnail.getSize().width / display.size.width; // picture pixels per screen unit
-  return {
-    image: src.thumbnail,
-    display,
-    toScreen: (x, y) => screen.dipToScreenPoint({ x: display.bounds.x + x / k, y: display.bounds.y + y / k }),
-    toImage: (sx, sy) => { const p = screen.screenToDipPoint({ x: sx, y: sy }); return { x: (p.x - display.bounds.x) * k, y: (p.y - display.bounds.y) * k }; },
-  };
+  return {image: src.thumbnail, display, ...displayMapping(screen, display, src.thumbnail)};
 }
 async function captureScreen() {
   const view = await captureView();
@@ -123,7 +150,10 @@ function askPermission(tool, summary) {
     if (state !== 'panel') applyState('panel', true);
     emit({ type: 'permission', id, tool, summary, canAlways: tool !== 'Bash' && tool !== 'PowerShell' });
   }).then((answer) => {
-    if (tool === 'hands' && (answer === 'task' || answer === 'allow')) beginHands();
+    if (abortController?.signal.aborted) return 'deny';
+    if (tool === 'hands' && (answer === 'task' || answer === 'allow')) {
+      if (!beginHands()) return 'deny';
+    }
     else if (handsActive) tuckAway();
     return answer;
   });
@@ -131,32 +161,46 @@ function askPermission(tool, summary) {
 
 // ---------- working the mouse and keyboard ----------
 function stopNow() {
+  teachAfterTurn = false;
+  hands.stop();
   if (abortController) abortController.abort();
   denyAllPending();
 }
 function tuckAway() {
   applyState('orb');
-  win.blur();                      // the approval click gave Jarvis the keyboard; give it back
+  win.blur();                      // the approval click gave Raiku the keyboard; give it back
   win.setIgnoreMouseEvents(true);  // his own clicks must fall through the orb
 }
 function beginHands() {
-  tuckAway();
-  if (handsActive) return;
+  if (!handsActive && !globalShortcut.register('Escape', stopNow)) {
+    emit({type:'error', message:'Cannot register Esc to stop mouse control. Close any conflicting shortcut and try again.'});
+    return false;
+  }
   handsActive = true;
-  globalShortcut.register('Escape', stopNow);
+  tuckAway();
+  return true;
 }
 function endHands() {
+  hands.stop();
   if (!handsActive) return;
   handsActive = false;
   globalShortcut.unregister('Escape');
   win.setIgnoreMouseEvents(false);
   applyState('panel');
 }
+function ensureActive() {
+  if (!busy || !abortController || abortController.signal.aborted) throw new Error('This task has stopped.');
+}
 const toolDefs = tools.build({
+  ensureActive,
   look: async (screenNumber) => {
+    ensureActive();
+    if (settings.paused) throw new Error('Screen access is paused.');
     const displays = screen.getAllDisplays().sort((a, b) => a.bounds.x - b.bounds.x);
     const asked = displays[Math.round(Number(screenNumber)) - 1];
+    if (screenNumber != null && !asked) throw new Error('That display is unavailable.');
     const view = await captureView(asked ? asked.id : turnDisplayId);
+    ensureActive();
     if (!view) return null;
     turnDisplayId = view.display.id;
     const size = view.image.getSize();
@@ -165,11 +209,11 @@ const toolDefs = tools.build({
   },
   note: (text) => emit({ type: 'note', text }),
   teachAfterThisReply: () => { teachAfterTurn = true; },
-  // Esc is the user's stop key while Jarvis works; when he needs to press it himself it is handed back for a moment.
+  // Esc is the user's stop key while Raiku works; when he needs to press it himself it is handed back for a moment.
   pressingEscape: async (isEscape, press) => {
     const lend = isEscape && handsActive;
     if (lend) globalShortcut.unregister('Escape');
-    try { await press(); } finally { if (lend && handsActive) globalShortcut.register('Escape', stopNow); }
+    try { await press(); } finally { if (lend && handsActive && !globalShortcut.register('Escape', stopNow)) stopNow(); }
   },
 });
 
@@ -178,7 +222,7 @@ const learned = () => teach.skills(path.join(userDir(), 'skills'));
 const recorder = teach.recorder({
   captureView: () => captureView(),
   isOwnWindow: (sx, sy) => {
-    const p = screen.screenToDipPoint({ x: sx, y: sy });
+    const p = asDip(screen, sx, sy);
     const b = win.getBounds();
     return p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height;
   },
@@ -190,21 +234,22 @@ let lessonTimer = null;
 let teachTimer = null;
 
 function startTeaching() {
-  if (recorder.active || lesson || busy) return;
+  if (settings.paused || recorder.active || lesson || busy) return;
   stopSpeech();
   emit({ type: 'quiet' });
   applyState('orb');
   recorder.start();
   emit({ type: 'teach', on: true });
-  if (settings.speak) say("Go ahead, I'm watching. Say Jarvis, or click me, when you're done.");
+  if (settings.speak) say("Go ahead, I'm watching. Say Raiku, or click me, when you're done.");
   teachTimer = setTimeout(() => stopTeaching(false), 5 * 60_000);
 }
-// Ends the watching. With waitForWords, what the user says next (they have just said "Jarvis") goes along as a remark.
+// Ends the watching. With waitForWords, what the user says next (they have just said "Raiku") goes along as a remark.
 async function stopTeaching(waitForWords) {
   if (!recorder.active || lesson) return;
   clearTimeout(teachTimer);
-  lesson = { frames: null };
-  lesson.frames = await recorder.stop();
+  const pending = lesson = { frames: null };
+  pending.frames = await recorder.stop();
+  if (lesson !== pending || settings.paused) return;
   emit({ type: 'teach', on: false });
   applyState('panel', true);
   if (waitForWords) lessonTimer = setTimeout(() => learnLesson(''), 12_000);
@@ -223,7 +268,9 @@ async function learnLesson(remark) {
   emit({ type: 'busy', busy: true });
   emit({ type: 'note', text: 'Going over what you showed me…' });
   try {
-    const skill = await agent.learn({ frames, note: remark, existing: learned().list() });
+    abortController = new AbortController();
+    const skill = await agent.learn({ frames, note: remark, existing: learned().list(), abortController });
+    if (abortController.signal.aborted || settings.paused) return;
     if (!skill) emit({ type: 'text', text: "I watched, but I couldn't make out a task I could repeat. Show me again, a little slower?" });
     else {
       learned().save(skill.name, skill.title, skill.body);
@@ -231,8 +278,9 @@ async function learnLesson(remark) {
       emit({ type: 'detail', text: skill.body });
     }
   } catch (err) {
-    emit({ type: 'error', message: String(err && err.message ? err.message : err) });
+    if (!abortController?.signal.aborted) emit({ type: 'error', message: String(err && err.message ? err.message : err) });
   } finally {
+    abortController = null;
     busy = false;
     emit({ type: 'busy', busy: false });
   }
@@ -253,10 +301,11 @@ async function sendChat(text) {
   abortController = new AbortController();
   try {
     let imageJpeg = null;
-    if (settings.includeScreen) {
+    if (settings.includeScreen && !settings.paused) {
       const shot = await captureScreen().catch(() => null);
       if (shot && !shot.isEmpty()) imageJpeg = shot.toJPEG(72);
     }
+    ensureActive();
     const run = (sessionId) => agent.chat({
       text, imageJpeg, sessionId, memoryFile: memoryFile(), alwaysAllow: settings.alwaysAllow, askPermission, abortController,
       toolDefs, learned: { dir: learned().dir, list: learned().list() },
@@ -268,7 +317,7 @@ async function sendChat(text) {
       await run(settings.sessionId);
     } catch (err) {
       if (abortController.signal.aborted) throw err;
-      if (!settings.sessionId) throw err;
+      if (!settings.sessionId || !/no conversation found|session (?:not found|does not exist)|cannot resume/i.test(err.message)) throw err;
       settings.sessionId = null; // the old conversation could not be resumed; start a fresh one
       await run(null);
     }
@@ -277,6 +326,7 @@ async function sendChat(text) {
   } finally {
     denyAllPending();
     endHands();
+    abortController = null;
     turnDisplayId = null;
     busy = false;
     emit({ type: 'busy', busy: false });
@@ -286,16 +336,18 @@ async function sendChat(text) {
 
 // ---------- watch mode ----------
 async function watchTick() {
-  if (!settings.watch || settings.paused || busy || recorder.active || lesson) return;
+  if (watchController || !settings.watch || settings.paused || busy || recorder.active || lesson) return;
   if (powerMonitor.getSystemIdleTime() > 120) return; // nobody at the keyboard
+  watchController = new AbortController();
   try {
     const shot = await captureScreen();
+    if (watchController.signal.aborted || busy || recorder.active) return;
     if (!shot || shot.isEmpty()) return;
     const print = fingerprint(shot);
     if (difference(print, lastGlance) < 3) return; // screen looks the same as last time
     lastGlance = print;
-    const suggestion = await agent.glance({ imageJpeg: shot.toJPEG(70), memoryFile: memoryFile(), recent: recentSuggestions });
-    if (!suggestion || !settings.watch) return;
+    const suggestion = await agent.glance({ imageJpeg: shot.toJPEG(70), memoryFile: memoryFile(), recent: recentSuggestions, abortController: watchController });
+    if (!suggestion || watchController.signal.aborted || busy || recorder.active || !settings.watch || settings.paused) return;
     signInWarned = false;
     recentSuggestions.push(suggestion);
     if (recentSuggestions.length > 6) recentSuggestions.shift();
@@ -305,19 +357,23 @@ async function watchTick() {
     // A failed glance is never shown as a suggestion; sign-in trouble is reported once.
     if (err && err.signIn && !signInWarned) {
       signInWarned = true;
-      emit({ type: 'error', message: 'Watch mode is waiting: Jarvis is not signed in to Claude. Open a terminal, run "claude auth login", sign in, and it will carry on by itself.' });
+      emit({ type: 'error', message: 'Watch mode is waiting: Raiku is not signed in to Claude. Open a terminal, run "claude auth login", sign in, and it will carry on by itself.' });
     }
-    console.error('watch:', err);
-  }
+    if (!watchController.signal.aborted) console.error('watch:', err);
+  } finally { watchController = null; }
 }
 
 // ---------- voice ----------
 function syncWakeFlag() {
+  if (!isWindows) {
+    portableVoice?.setWake(settings.wakeWord && !settings.paused, settings.speak);
+    return;
+  }
   const file = path.join(voiceDir(), 'wake.on');
   try {
     if (settings.wakeWord && !settings.paused) fs.writeFileSync(file, '1'); else fs.rmSync(file, { force: true });
   } catch {}
-  // reply.on: Jarvis answers the wake word aloud, so the listener waits for him to finish before it listens.
+  // reply.on: Raiku answers the wake word aloud, so the listener waits for him to finish before it listens.
   const reply = path.join(voiceDir(), 'reply.on');
   try {
     if (settings.speak) fs.writeFileSync(reply, '1'); else fs.rmSync(reply, { force: true });
@@ -328,11 +384,11 @@ function syncWakeFlag() {
 const whisperDir = () => (app.isPackaged ? path.join(process.resourcesPath, 'whisper') : path.join(__dirname, '..', 'vendor', 'whisper'));
 function transcribe(wavFile, fallback) {
   return new Promise((resolve) => {
-    const exe = path.join(whisperDir(), 'whisper-cli.exe');
+    const exe = localEngine(whisperDir(), 'whisper-cli');
     const model = path.join(whisperDir(), 'ggml-small.en-q5_1.bin');
-    if (!fs.existsSync(exe) || !fs.existsSync(model)) return resolve(fallback);
+    if (!exe || !fs.existsSync(model)) return resolve(fallback);
     const threads = String(Math.max(2, Math.min(8, os.cpus().length)));
-    const args = ['-m', model, '-f', wavFile, '-l', 'en', '-t', threads, '-nt', '-np', '--prompt', 'Jarvis.'];
+    const args = ['-m', model, '-f', wavFile, '-l', 'en', '-t', threads, '-nt', '-np', '--prompt', 'Raiku.'];
     execFile(exe, args, { cwd: whisperDir(), windowsHide: true, timeout: 30000 }, (err, stdout) => {
       if (err) return resolve(fallback);
       // Whisper marks silence and noises in brackets, such as [BLANK_AUDIO] or (keyboard clicking).
@@ -340,37 +396,81 @@ function transcribe(wavFile, fallback) {
     });
   });
 }
-function startVoice() {
-  fs.mkdirSync(voiceDir(), { recursive: true });
-  fs.rmSync(path.join(voiceDir(), 'listen.flag'), { force: true });
+function stopVoice() {
+  ++voiceGeneration;
+  listening = false;
+  portableVoice?.stop();
+  portableVoice = null;
+  if (voiceProc) { voiceProc.kill(); voiceProc = null; }
+  emit({type: 'voice', status: 'idle'});
+}
+function startVoice(manual = false) {
+  if (settings.paused) return;
+  const generation = ++voiceGeneration;
+  const valid = () => generation === voiceGeneration && !settings.paused;
+  const status = (state, message) => {
+    listening = state === 'listening' || state === 'transcribing';
+    emit({type: 'voice', status: state, message});
+  };
+  function onLine(line) {
+    if (!valid()) return;
+    if (line === 'WAKE' && settings.wakeWord) {
+      if (recorder.active) stopTeaching(true);
+      applyState('panel', true);
+      stopSpeech();
+      emit({type: 'quiet'});
+      if (settings.speak) say('Yes?');
+    } else if (line === 'LISTENING') status('listening');
+    else if (line === 'NONE') {
+      status('idle');
+      if (lesson?.frames) learnLesson('');
+      finishVoice();
+    } else if (line.startsWith('TEXT:')) {
+      status('idle');
+      sendChat(line.slice(5));
+      finishVoice();
+    } else if (line.startsWith('HEARD:')) {
+      status('transcribing');
+      const wav = path.join(voiceDir(), 'heard.wav');
+      transcribe(wav, line.slice(6)).then(words => {
+        if (!valid()) return;
+        fs.rm(wav, {force:true}, () => {});
+        status('idle');
+        sendChat(words);
+        finishVoice();
+      });
+    } else if (line.startsWith('ERROR:')) status('error', line.slice(6));
+  }
+  function finishVoice() {
+    if (isWindows && !settings.wakeWord && valid()) stopVoice();
+  }
+  if (!isWindows) {
+    portableVoice = require('./portable-voice').startPortableVoice({onLine, whisperDir: whisperDir(), reply: settings.speak});
+    syncWakeFlag();
+    return;
+  }
+  fs.mkdirSync(voiceDir(), {recursive: true});
+  fs.rmSync(path.join(voiceDir(), 'listen.flag'), {force:true});
   syncWakeFlag();
+  if (!manual && !settings.wakeWord) return;
   const script = path.join(__dirname, 'voice.ps1').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
-  voiceProc = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-FlagDir', voiceDir()], { windowsHide: true });
-  let buffer = '';
-  voiceProc.stdout.on('data', (chunk) => {
-    buffer += chunk.toString();
-    let nl;
-    while ((nl = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, nl).trim();
-      buffer = buffer.slice(nl + 1);
-      if (line === 'WAKE') {
-        if (recorder.active) stopTeaching(true); // "Jarvis" ends a lesson; what is said next is a remark on it
-        applyState('panel', true);
-        stopSpeech(); // being called cuts off whatever he was saying
-        emit({ type: 'quiet' });
-        if (settings.speak) say('Yes?');
-      }
-      else if (line === 'LISTENING') emit({ type: 'voice', status: 'listening' });
-      else if (line === 'NONE') { emit({ type: 'voice', status: 'idle' }); if (lesson && lesson.frames) learnLesson(''); }
-      else if (line.startsWith('TEXT:')) { emit({ type: 'voice', status: 'idle' }); sendChat(line.slice(5)); }
-      else if (line.startsWith('HEARD:')) {
-        emit({ type: 'voice', status: 'transcribing' });
-        transcribe(path.join(voiceDir(), 'heard.wav'), line.slice(6)).then((words) => { emit({ type: 'voice', status: 'idle' }); sendChat(words); });
-      }
-      else if (line.startsWith('ERROR:')) emit({ type: 'voice', status: 'error', message: line.slice(6) });
+  const child = voiceProc = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-FlagDir', voiceDir()], {windowsHide: true});
+  require('node:readline').createInterface({input: child.stdout}).on('line', line => onLine(line.trim()));
+  child.stderr.resume();
+  child.on('error', err => onLine('ERROR:' + err.message));
+  child.once('close', () => {
+    if (voiceProc === child) {
+      voiceProc = null;
+      if (listening) status('error','Microphone helper stopped. Press the mic to retry.');
     }
   });
-  voiceProc.on('error', () => {});
+}
+function listen() {
+  if (settings.paused || listening || busy) return;
+  if (!isWindows) return portableVoice?.listen();
+  if (!voiceProc) startVoice(true);
+  try { fs.writeFileSync(path.join(voiceDir(), 'listen.flag'), '1'); }
+  catch (err) { emit({type:'voice', status:'error', message:err.message}); }
 }
 
 // ---------- speech: a natural voice made on this PC by Piper; the Windows voice is the fallback ----------
@@ -381,9 +481,9 @@ let piper = null; // stays running so the voice is loaded once, not per sentence
 let speechQueue = []; // sentences given to Piper that have not come back as sound yet
 
 function startPiper() {
-  const exe = path.join(piperDir(), 'piper.exe');
+  const exe = localEngine(piperDir(), 'piper');
   const model = path.join(piperDir(), PIPER_VOICE);
-  if (!fs.existsSync(exe) || !fs.existsSync(model)) return null;
+  if (!exe || !fs.existsSync(model)) return null;
   fs.rmSync(speechDir(), { recursive: true, force: true });
   fs.mkdirSync(speechDir(), { recursive: true });
   const proc = spawn(exe, ['--model', model, '--output_dir', speechDir()], { cwd: piperDir(), windowsHide: true });
@@ -393,16 +493,17 @@ function startPiper() {
     const unsaid = speechQueue.filter((s) => !s.tag).map((s) => s.text).join(' ');
     speechQueue = [];
     reading = null;
-    if (unsaid) emit({ type: 'say', text: unsaid });
+    if (unsaid) emit({ type: 'say', text: spoken(unsaid) });
   };
   let buffer = '';
   proc.stdout.on('data', (chunk) => { // one line per finished sentence: the path of its sound file
     buffer += chunk.toString();
     let nl;
     while ((nl = buffer.indexOf('\n')) >= 0) {
-      const file = buffer.slice(0, nl).trim();
+      const name = buffer.slice(0, nl).trim();
+      const file = path.resolve(speechDir(), name);
       buffer = buffer.slice(nl + 1);
-      if (piper !== proc || !file) continue;
+      if (piper !== proc || path.dirname(file) !== speechDir() || !/\.wav$/i.test(file)) continue;
       const said = speechQueue.shift();
       try { emit({ type: 'audio', wav: fs.readFileSync(file), tag: said ? said.tag : null }); } catch {}
       fs.rm(file, { force: true }, () => {});
@@ -414,14 +515,15 @@ function startPiper() {
   proc.on('exit', failed);
   return proc;
 }
+const spoken = (text) => text.replace(/\bRaiku\b/gi, 'Rye-koo');
 function say(text) {
   const sentences = String(text || '').split(/\n+|(?<=[.!?:])\s+/).map((s) => s.replace(/\s+/g, ' ').trim()).filter((s) => /[\p{L}\p{N}]/u.test(s));
   if (!sentences.length || readingState()) return; // while he reads a page aloud, his own replies stay on screen only
   if (!piper) piper = startPiper();
-  if (!piper) { emit({ type: 'say', text: sentences.join(' ') }); return; }
+  if (!piper) { emit({ type: 'say', text: spoken(sentences.join(' ')) }); return; }
   for (const sentence of sentences) {
     speechQueue.push({ text: sentence, tag: null });
-    piper.stdin.write(sentence + '\n');
+    piper.stdin.write(spoken(sentence) + '\n');
   }
 }
 function stopSpeech() {
@@ -434,13 +536,13 @@ function stopSpeech() {
 }
 
 // ---------- reading a web page aloud, with the browser highlighting each word ----------
-// The Jarvis Reader browser extension talks to this small server, which only this PC can reach.
-// It sends the sentences of the open page; Jarvis speaks them and reports which one is sounding now,
+// The Raiku Reader browser extension talks to this small server, which only this PC can reach.
+// It sends the sentences of the open page; Raiku speaks them and reports which one is sounding now,
 // and the extension highlights it and scrolls along.
 //   GET  /poll  -> { reading, want }   asked a few times a second by the visible browser tab
 //   POST /read  { sentences: [..] }    the tab hands over its text; reading starts
 //   POST /stop                         stop reading
-//   POST /page  { from: 'visible' | 'top' }   Jarvis himself asks the open tab to start (waits for the answer)
+//   POST /page  { from: 'visible' | 'top' }   Raiku himself asks the open tab to start (waits for the answer)
 const BRIDGE_PORT = 47821;
 let reading = null; // { id, index, startedAt, durationMs, total }: the sentence being spoken now
 let readCount = 0;
@@ -462,7 +564,7 @@ function readAloud(sentences) {
     const text = String(sentence || '').replace(/\s+/g, ' ').trim();
     if (!/[\p{L}\p{N}]/u.test(text)) return; // Piper makes no sound for it, so it must not be counted
     speechQueue.push({ text, tag: { id, i } });
-    piper.stdin.write(text + '\n');
+    piper.stdin.write(spoken(text) + '\n');
     last = i;
   });
   if (last < 0) return null;
@@ -503,7 +605,7 @@ function startBridge() {
         if (pageRequest) pageRequest.done({ ok: false, error: 'Replaced by a newer request.' });
         const timer = setTimeout(() => {
           pageRequest = null;
-          reply(504, { ok: false, error: 'No browser tab answered. The Jarvis Reader extension must be loaded in the browser, and the page must be open in a visible tab (reload the tab if the extension was just added).' });
+          reply(504, { ok: false, error: 'No browser tab answered. The Raiku Reader extension must be loaded in the browser, and the page must be open in a visible tab (reload the tab if the extension was just added).' });
         }, 7000);
         pageRequest = { from: data.from === 'top' ? 'top' : 'visible', taken: false, done: (result) => { clearTimeout(timer); reply(result.ok ? 200 : 503, result); } };
         return;
@@ -514,61 +616,83 @@ function startBridge() {
   server.on('error', (err) => console.error('bridge:', err.message));
   server.listen(BRIDGE_PORT, '127.0.0.1');
 }
-// The extension is loaded into the browser from a folder that stays put across updates of Jarvis.
+// The extension is loaded into the browser from a folder that stays put across updates of Raiku.
 function installExtension() {
   const from = app.isPackaged ? path.join(process.resourcesPath, 'browser-extension') : path.join(__dirname, '..', 'extension');
   try { fs.cpSync(from, path.join(userDir(), 'browser-extension'), { recursive: true }); } catch {}
 }
 
-// ---------- updates: install a newer build from the release folder over this one ----------
-function newer(a, b) {
-  const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
-  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
-  return false;
-}
-function checkForUpdate() {
-  if (!app.isPackaged || busy || recorder.active || lesson) return;
+// Local release feed. The hash checks file integrity. The user chooses whether to trust the publisher.
+let updating = false;
+let postponed = '';
+const updateBusy = () => busy || recorder.active || lesson || listening || readingState();
+async function checkForUpdate(manual = false) {
+  if (!isWindows || !app.isPackaged || updating) return;
+  if (updateBusy()) {
+    if (manual) dialog.showMessageBox({message:'Finish the current task, then check again.'});
+    return;
+  }
+  updating = true;
   try {
-    const dir = pkg.jarvis.releaseDir;
-    const info = JSON.parse(fs.readFileSync(path.join(dir, 'version.json'), 'utf8'));
-    const installer = path.join(dir, path.basename(info.installer));
-    if (!newer(info.version, app.getVersion()) || !fs.existsSync(installer)) return;
-    spawn(installer, ['/S', '--force-run'], { detached: true, stdio: 'ignore' }).unref();
+    const locations = [path.join(userDir(), 'updates'), path.join(app.getPath('desktop'), 'INVENTIONS', 'Jarvis', 'release')];
+    const releases = await Promise.all(locations.map(dir => updates.candidate(dir, app.getVersion())));
+    const item = releases.filter(Boolean).sort((a,b) => updates.newer(a.version,b.version) ? -1 : 1)[0];
+    if (!item) {
+      if (manual) await dialog.showMessageBox({message:'No newer local Raiku release found.',detail:'Update folders\n' + locations.join('\n')});
+      return;
+    }
+    if (updateBusy() || (!manual && postponed === item.version)) return;
+    const answer = await dialog.showMessageBox({type:'question',message:'Install Raiku ' + item.version + '?',
+      detail:'Only proceed if you trust this local installer. Raiku will restart.\n' + item.file, buttons:['Install and restart','Later'], defaultId:1, cancelId:1});
+    if (answer.response !== 0) { postponed = item.version; return; }
+    if (await updates.checksum(item.file) !== item.sha256) throw new Error('The installer changed. Check the release folder.');
+    if (updateBusy()) return;
+    await new Promise((resolve, reject) => {
+      const child = spawn(item.file, ['/S','--force-run'], {detached:true, stdio:'ignore', windowsHide:true});
+      child.once('error', reject);
+      child.once('spawn', () => { child.unref(); resolve(); });
+    });
     app.quit();
-  } catch {}
+  } catch (err) {
+    if (manual) dialog.showErrorBox('Raiku update failed', err.message);
+    else console.error('Update:', err.message);
+  } finally { updating = false; }
 }
 
 // ---------- tray ----------
 function buildTray() {
   if (!tray) {
     tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'ui', 'icon.png')).resize({ width: 16, height: 16 }));
-    tray.setToolTip('Jarvis');
+    tray.setToolTip('Raiku');
     tray.on('click', () => applyState(state === 'panel' ? 'orb' : 'panel', true));
   }
   const toggle = (label, key) => ({ label, type: 'checkbox', checked: !!settings[key], click: (item) => setSetting(key, item.checked) });
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open Jarvis   (Alt+J)', click: () => applyState('panel', true) },
+    { label: 'Open Raiku   (Alt+J)', click: () => applyState('panel', true) },
     { type: 'separator' },
     toggle('Watch mode (speaks up on its own)', 'watch'),
-    toggle('Show Jarvis my screen when I ask', 'includeScreen'),
+    toggle('Show Raiku my screen when I ask', 'includeScreen'),
     toggle('Speak replies aloud', 'speak'),
-    toggle('Wake on the word "Jarvis"', 'wakeWord'),
-    toggle('Start with Windows', 'openAtLogin'),
+    toggle('Wake on the word "Raiku"', 'wakeWord'),
+    ...(canAutostart && app.isPackaged ? [toggle('Start with ' + osLabel, 'openAtLogin')] : []),
+    ...(isWindows && app.isPackaged ? [{label:'Check for local updates',click:() => checkForUpdate(true)}] : []),
     { type: 'separator' },
     toggle('Pause (no watching, no listening)', 'paused'),
     { label: `Version ${app.getVersion()}`, enabled: false },
-    { label: 'Quit Jarvis', click: () => app.quit() },
+    { label: 'Quit Raiku', click: () => app.quit() },
   ]));
 }
 
 // ---------- wiring ----------
 ipcMain.on('chat:send', (_e, text) => sendChat(text));
-ipcMain.on('chat:stop', () => { if (abortController) abortController.abort(); denyAllPending(); });
+ipcMain.on('chat:stop', stopNow);
 ipcMain.on('chat:new', () => { settings.sessionId = null; saveSettings(); });
 ipcMain.on('permission:reply', (_e, id, answer) => {
   const pending = pendingPermissions.get(id);
   if (!pending) return;
   pendingPermissions.delete(id);
+  const valid = pending.tool === 'hands' ? ['task','allow','deny'] : ['allow','deny', ...(['PowerShell','Bash'].includes(pending.tool) ? [] : ['always'])];
+  if (!valid.includes(answer)) answer = 'deny';
   if (answer === 'always' && pending.tool !== 'Bash' && pending.tool !== 'PowerShell' && !settings.alwaysAllow.includes(pending.tool)) {
     settings.alwaysAllow.push(pending.tool);
     saveSettings();
@@ -587,7 +711,7 @@ ipcMain.on('window:move', (_e, x, y) => {
   settings.anchor = anchor;
   saveSettings();
 });
-ipcMain.on('voice:listen', () => { try { fs.writeFileSync(path.join(voiceDir(), 'listen.flag'), '1'); } catch {} });
+ipcMain.on('voice:listen', listen);
 ipcMain.on('speech:say', (_e, text) => say(text));
 ipcMain.on('speech:stop', () => stopSpeech());
 ipcMain.on('speech:reading', (_e, tag, durationMs) => { // a sentence of the page has just started to sound
@@ -601,21 +725,34 @@ ipcMain.on('settings:set', (_e, key, value) => {
 
 app.on('second-instance', () => { if (win) applyState('panel', true); });
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => { globalShortcut.unregisterAll(); if (voiceProc) voiceProc.kill(); if (piper) piper.kill(); hands.stop(); if (recorder.active) recorder.stop(); });
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+  stopVoice();
+  stopNow();
+  watchController?.abort();
+  if (piper) piper.kill();
+  recorder.cancel();
+});
 
 app.whenReady().then(() => {
   fs.mkdirSync(userDir(), { recursive: true });
+  profile.migrate(path.join(app.getPath('appData'), 'Jarvis'), userDir());
   loadSettings();
-  if (!fs.existsSync(memoryFile())) fs.writeFileSync(memoryFile(), '# What Jarvis remembers\n');
-  if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!settings.openAtLogin });
+  if (!fs.existsSync(memoryFile())) fs.writeFileSync(memoryFile(), '# What Raiku remembers\n');
+  applyLoginSetting();
   createWindow();
   buildTray();
-  startVoice();
+  win.webContents.once('did-finish-load', () => startVoice());
   installExtension();
   startBridge();
   if (settings.speak && settings.wakeWord) piper = startPiper(); // loaded ahead, so "Yes?" comes at once
   globalShortcut.register('Alt+J', () => applyState(state === 'panel' ? 'orb' : 'panel', true));
   setInterval(watchTick, WATCH_EVERY_MS);
-  setTimeout(checkForUpdate, 8000);
-  setInterval(checkForUpdate, UPDATE_EVERY_MS);
+  if (isWindows && app.isPackaged) {
+    setTimeout(checkForUpdate, 8000);
+    setInterval(checkForUpdate, UPDATE_EVERY_MS);
+  }
+}).catch(err => {
+  dialog.showErrorBox('Raiku could not start', err.message);
+  app.quit();
 });

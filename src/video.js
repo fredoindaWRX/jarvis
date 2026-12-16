@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { pathToFileURL } = require('url');
 
+const {localEngine} = require('./platform');
 const MAX_BYTES = 1.5 * 1024 ** 3;
 const whisperDir = () => (app.isPackaged ? path.join(process.resourcesPath, 'whisper') : path.join(__dirname, '..', 'vendor', 'whisper'));
 const cacheDir = () => path.join(app.getPath('userData'), 'video-cache');
@@ -17,7 +18,8 @@ let jobSeq = 0;
 const jobs = new Map();
 ipcMain.on('media:done', (_e, id, result) => {
   const job = jobs.get(id);
-  if (!job) return;
+  if (!job || !worker || _e.sender !== worker.webContents) return;
+  clearTimeout(job.timer);
   jobs.delete(id);
   if (result && result.error) job.reject(new Error(result.error)); else job.resolve(result);
 });
@@ -35,7 +37,8 @@ async function run(kind, params) {
   const win = await getWorker();
   const id = ++jobSeq;
   return new Promise((resolve, reject) => {
-    jobs.set(id, { resolve, reject });
+    const timer = setTimeout(() => { jobs.delete(id); reject(new Error('Timed out decoding the recording.')); }, 120000);
+    jobs.set(id, { resolve, reject, timer });
     win.webContents.send('media:job', { id, kind, ...params });
   });
 }
@@ -52,9 +55,9 @@ const clock = (s) => {
 
 function whisper(wavFile) {
   return new Promise((resolve, reject) => {
-    const exe = path.join(whisperDir(), 'whisper-cli.exe');
+    const exe = localEngine(whisperDir(), 'whisper-cli');
     const model = path.join(whisperDir(), 'ggml-small.en-q5_1.bin');
-    if (!fs.existsSync(exe) || !fs.existsSync(model)) return reject(new Error('The speech recogniser is missing from this copy of Jarvis.'));
+    if (!exe || !fs.existsSync(model)) return reject(new Error('The speech recogniser is missing from this copy of Raiku.'));
     const threads = String(Math.max(2, Math.min(12, os.cpus().length - 2)));
     execFile(exe, ['-m', model, '-f', wavFile, '-l', 'en', '-t', threads, '-np'], { cwd: whisperDir(), windowsHide: true, timeout: 45 * 60_000, maxBuffer: 64 * 1024 * 1024 }, (err, stdout) => {
       if (err) return reject(new Error('The speech recogniser failed on this recording.'));

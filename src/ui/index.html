@@ -3,52 +3,62 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; media-src blob:">
-  <title>Jarvis</title>
+  <title>Raiku</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body data-state="orb">
   <template id="orb-art">
     <svg viewBox="0 0 100 100" aria-hidden="true">
-      <circle class="ring ring-outer" cx="50" cy="50" r="46" />
-      <circle class="ring ring-dash" cx="50" cy="50" r="40" />
-      <circle class="ring ring-arc" cx="50" cy="50" r="33" />
-      <circle class="ring ring-arc2" cx="50" cy="50" r="26" />
-      <circle class="core" cx="50" cy="50" r="15" />
-      <circle class="core-dot" cx="50" cy="50" r="5" />
+      <polygon class="bolt-edge" points="61,5 20,56 45,56 35,95 80,41 54,41 70,5" />
+      <polygon class="bolt" points="61,5 20,56 45,56 35,95 80,41 54,41 70,5" />
+      <polygon class="bolt-light" points="61,5 20,56 45,56 52,41 54,41 61,5" />
+      <polyline class="spark" points="14,30 22,34 18,40 27,44" />
+      <polyline class="spark" points="88,56 79,60 84,67 74,71" />
+      <polyline class="spark" points="84,16 79,22 86,26 81,32" />
     </svg>
   </template>
 
   <section id="toast" role="status">
-    <div class="toast-label">JARVIS</div>
+    <div class="toast-label">RAIKU</div>
     <div id="toast-text"></div>
-    <button id="toast-close" title="Dismiss">×</button>
+    <button id="toast-close" title="Dismiss" aria-label="Dismiss suggestion">&times;</button>
   </section>
 
-  <button id="orb" class="orb" title="Jarvis — click to open, drag to move"></button>
+  <button id="orb" class="orb" title="Raiku — click to open, drag to move" aria-label="Open Raiku"></button>
 
   <main id="panel">
     <header id="header">
       <div class="orb mini" id="mini-orb"></div>
       <div class="title">
-        <div class="name">J.A.R.V.I.S.</div>
-        <div id="status">Standing by</div>
+        <div class="name">RAIKU</div>
+        <div id="status" role="status">Starting up</div>
       </div>
-      <div class="tools">
-        <button class="tool" id="t-watch" data-key="watch" title="Watch mode: Jarvis looks at your screen about once a minute and speaks up on its own">WATCH</button>
-        <button class="tool" id="t-screen" data-key="includeScreen" title="Show Jarvis your screen with each message">SCREEN</button>
-        <button class="tool" id="t-speak" data-key="speak" title="Speak replies aloud">VOICE</button>
-        <button class="tool plain" id="t-teach" title="Show Jarvis a task: he watches you do it once, then can do it himself">TEACH</button>
-        <button class="tool plain" id="t-new" title="Start a new conversation">+</button>
-        <button class="tool plain" id="t-min" title="Minimise (Alt+J)">—</button>
+      <div class="window-actions">
+        <button id="t-new" title="Start a new conversation" aria-label="Start a new conversation">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14M10 3v14"/></svg>
+        </button>
+        <button id="t-min" title="Minimize (Alt+J)" aria-label="Minimize" aria-keyshortcuts="Alt+J">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 13h14"/></svg>
+        </button>
       </div>
     </header>
-    <div id="messages"></div>
+    <div class="tools" role="group" aria-label="Assistant controls">
+      <button class="tool" id="t-watch" data-key="watch" aria-pressed="false" title="Check your screen about once a minute and offer suggestions">Watch</button>
+      <button class="tool" id="t-screen" data-key="includeScreen" aria-pressed="false" title="Include a screenshot with each message">Screen</button>
+      <button class="tool" id="t-speak" data-key="speak" aria-pressed="false" title="Read replies aloud">Voice</button>
+      <button class="tool" id="t-wake" data-key="wakeWord" aria-pressed="false" title="Listen for the wake word Raiku">Wake</button>
+      <button class="tool" id="t-teach" aria-pressed="false" title="Show Raiku a task by doing it once on screen">Teach</button>
+    </div>
+    <div id="messages" role="log" aria-label="Conversation" tabindex="0"></div>
     <footer>
-      <button id="mic" title="Talk to Jarvis">
-        <svg viewBox="0 0 24 24"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V22h2v-3.1A7 7 0 0 0 19 12z"/></svg>
+      <button id="mic" title="Talk to Raiku" aria-label="Talk to Raiku">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V22h2v-3.1A7 7 0 0 0 19 12z"/></svg>
       </button>
-      <textarea id="input" rows="1" placeholder="Ask Jarvis…"></textarea>
-      <button id="send" title="Send">➤</button>
+      <textarea id="input" rows="1" aria-label="Message Raiku" placeholder="Ask Raiku…" title="Enter to send, Shift+Enter for a new line"></textarea>
+      <button id="send" title="Send" aria-label="Send">
+        <svg class="send-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+        <svg class="stop-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>
+      </button>
     </footer>
   </main>
 
