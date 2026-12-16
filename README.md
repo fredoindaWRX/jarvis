@@ -2,7 +2,7 @@
   <img src="docs/raiku.svg" width="100%" alt="Raiku desktop assistant. Voice, chat and desktop control.">
 </p>
 <p align="center">
-  <img src="docs/platforms.svg" width="94%" alt="Raiku 1.1.1 · Windows x64 installer · macOS DMG target · Linux AppImage target">
+  <img src="docs/platforms.svg" width="94%" alt="Raiku 1.1.2 · Windows x64 installer · macOS DMG target · Linux AppImage target">
 </p>
 <p align="center">
   <a href="#quick-start"><b>Quick start</b></a> &nbsp; · &nbsp;
@@ -20,10 +20,10 @@
 **Upgrading from Jarvis on Windows**
 
 1. Quit Jarvis from its tray menu. Keep the old profile in place.
-2. Extract the Windows x64 ZIP and open `Raiku-Setup-1.1.1.exe`. If you have the source checkout, [build the installer](#build-from-source) first.
+2. Extract the Windows x64 ZIP and open `Raiku-Setup-1.1.2.exe`. If you have the source checkout, [build the installer](#build-from-source) first.
 3. Choose **Install**, then **Open Raiku**. Press <kbd>Alt</kbd> + <kbd>J</kbd> to show or hide the panel.
 4. Check **Watch**, **Screen**, **Voice**, and **Wake**. Raiku imports your existing settings, memory, and learned tasks on first launch.
-5. Right-click the tray icon and select **Set up local 4B** while online. Wait for the test reply before relying on the backup.
+5. Right-click the floating bolt or the tray icon and select **Set up local 4B** while online. Wait for the test reply before relying on the backup.
 
 **Try it**
 
@@ -37,6 +37,9 @@
 > With **Wake** on, say “Hey Raiku” and wait for “Yes?” before asking your question. “Hey Jarvis” still works. With Wake off, press the microphone button to dictate one message.
 
 ## Local 4B fallback
+
+> [!NOTE]
+> Upgrade to **1.1.2** if the local model failed to start under 1.1.1. This update fixes a llama.cpp prompt formatting crash. If you already downloaded the model, run **Set up local 4B** and choose **Test model** to reuse it.
 
 If Claude cannot sign in, reaches a usage limit, or encounters a service or network failure **before it answers or uses a tool**, Raiku can try the current message once with **Qwen3.5 4B**. The panel identifies the switch. Your next message tries Claude again.
 
@@ -97,7 +100,7 @@ A local English system voice can read replies without Piper. Page reading requir
 
 The standard Windows build uses NSIS. If the compiler fails after electron-builder has produced the x64 archive, run `node scripts/windows/build-setup.js` to create an alternate per-user .NET Framework installer. Its `--verify` option tests extraction and file hashes without installing.
 
-The alternate setup is unsigned. It uses Windows tar.exe, needs about 1.6 GB free to install, and creates shortcuts to `%LOCALAPPDATA%\Programs\Raiku\1.1.1\Raiku.exe`. The optional local model needs additional disk space. Keep Jarvis closed while Raiku runs because they share a shortcut and a reader port.
+The alternate setup is unsigned. It uses Windows tar.exe, needs about 1.6 GB free to install, and creates shortcuts to `%LOCALAPPDATA%\Programs\Raiku\1.1.2\Raiku.exe`. The optional local model needs additional disk space. Keep Jarvis closed while Raiku runs because they share a shortcut and a reader port.
 
 To return to the old app after a side-by-side installation, turn off **Start with Windows**, quit Raiku and reopen Jarvis. The alternate setup keeps application files separate from your profile. You can remove its versioned folder and Raiku shortcuts after quitting.
 
@@ -120,6 +123,6 @@ The old `Desktop/INVENTIONS/Jarvis/release` folder is also checked. Legacy Jarvi
 
 ## Verification
 
-**52 automated tests** cover migration, release checks, simulated platform startup, speech processing, permission handling, cancellation, and 4B fallback behavior. Run `npm test` to repeat them. On a graphical desktop, run `npx --no-install electron scripts/ui-smoke.js` to exercise the renderer and preload without sending a chat request.
+**54 automated tests** cover migration, release checks, simulated platform startup, speech processing, permission handling, cancellation, and 4B fallback behavior. Run `npm test` to repeat them. On a graphical desktop, run `npx --no-install electron scripts/ui-smoke.js` to exercise the renderer and preload without sending a chat request.
 
-The Windows x64 package passed extraction and file checks. Chromium rendered the panel shown above. The native llama.cpp connection was exercised with an existing 3B model. The Qwen3.5 4B download and real reply, native GUI launch, live Claude access, microphone and desktop control, and macOS and Linux packages still need host verification.
+Windows x64 checks covered package extraction, file hashes, and the Raiku panel. With the verified Qwen3.5 4B model and llama.cpp b13084, the packaged app returned a real offline reply and answered a second question after a simulated Claude outage. Live Claude access, microphone and desktop control, and native macOS and Linux packages still need host verification.

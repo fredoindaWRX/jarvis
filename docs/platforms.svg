@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 42" width="860" height="42" role="img" aria-label="Version 1.1.1. Windows x64 installer. macOS DMG target. Linux AppImage target.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 42" width="860" height="42" role="img" aria-label="Version 1.1.2. Windows x64 installer. macOS DMG target. Linux AppImage target.">
   <g font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600" text-anchor="middle">
-    <rect width="136" height="42" rx="12" fill="#132339"/><text x="68" y="27" fill="#76ebff">v1.1.1</text>
+    <rect width="136" height="42" rx="12" fill="#132339"/><text x="68" y="27" fill="#76ebff">v1.1.2</text>
     <rect x="148" width="242" height="42" rx="12" fill="#103548"/><text x="269" y="27" fill="#a0efff">Windows x64 · Installer</text>
     <rect x="402" width="209" height="42" rx="12" fill="#2b2153"/><text x="506" y="27" fill="#d8c6ff">macOS · DMG target</text>
     <rect x="623" width="237" height="42" rx="12" fill="#173934"/><text x="741" y="27" fill="#a3f6cd">Linux · AppImage target</text>

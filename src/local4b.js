@@ -79,10 +79,17 @@ async function nativeChat(exe,model,text,signal,execute=promisify(execFile)) {
   const tmp=await fs.promises.mkdtemp(path.join(os.tmpdir(),'raiku-local-'));
   const file=path.join(tmp,'input.txt');
   try {
-    await fs.promises.writeFile(file,text,{flag:'wx',mode:0o600});
-    const args=['-m',model,'--offline','--single-turn','--conversation','--jinja','--reasoning','off',
+    // b13084's llama-completion can crash rendering Qwen3.5's Jinja template.
+    // Render the pinned text-only model's single turn here. Keep control tokens
+    // out of user content and close the empty thinking block before generation.
+    const user = text.replaceAll('<|', '< |');
+    const prompt = '<|im_start|>system\n'+SYSTEM+'<|im_end|>\n'+
+      '<|im_start|>user\n'+user+'<|im_end|>\n'+
+      '<|im_start|>assistant\n<think>\n\n</think>\n\n';
+    await fs.promises.writeFile(file,prompt,{flag:'wx',mode:0o600});
+    const args=['-m',model,'--offline','--no-conversation',
       '--no-display-prompt','--no-escape','--simple-io','--color','off','--no-warmup','--no-perf',
-      '-c','8192','-n','1024','-sys',SYSTEM,'-f',file];
+      '-c','8192','-n','1024','-f',file];
     const {stdout}=await execute(exe,args,{windowsHide:true,signal,timeout:120000,maxBuffer:4*1024*1024,encoding:'utf8'});
     signal.throwIfAborted();
     return String(stdout).replace(/\s*\[end of text\]\s*$/i,'').trim();

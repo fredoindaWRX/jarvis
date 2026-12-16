@@ -21,7 +21,7 @@ const SIZES = { orb: [96, 96], toast: [400, 132], panel: [420, 620] };
 const WATCH_EVERY_MS = 60_000;
 const UPDATE_EVERY_MS = 30 * 60_000;
 
-let win, tray, voiceProc;
+let win, tray, trayMenu, voiceProc;
 let state = 'orb';
 let anchor = null; // bottom-right corner of the window, kept fixed across sizes
 let busy = false;
@@ -110,6 +110,9 @@ function createWindow() {
   if (process.platform !== 'linux') win.setContentProtection(true); // Windows leaves Raiku out of screen captures, so he never has to hide for one
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
+  win.webContents.on('context-menu', (_event, params) => {
+    if (!params.isEditable && !params.selectionText) trayMenu?.popup({ window: win });
+  });
   win.loadFile(path.join(__dirname, 'ui', 'index.html'));
   win.once('ready-to-show', () => applyState('orb'));
 }
@@ -702,7 +705,7 @@ function buildTray() {
     tray.on('click', () => applyState(state === 'panel' ? 'orb' : 'panel', true));
   }
   const toggle = (label, key) => ({ label, type: 'checkbox', checked: !!settings[key], click: (item) => setSetting(key, item.checked) });
-  tray.setContextMenu(Menu.buildFromTemplate([
+  trayMenu = Menu.buildFromTemplate([
     { label: 'Open Raiku   (Alt+J)', click: () => applyState('panel', true) },
     { type: 'separator' },
     toggle('Use local 4B if Claude is unavailable', 'enableFallback'),
@@ -718,7 +721,8 @@ function buildTray() {
     toggle('Pause (no watching, no listening)', 'paused'),
     { label: `Version ${app.getVersion()}`, enabled: false },
     { label: 'Quit Raiku', click: () => app.quit() },
-  ]));
+  ]);
+  tray.setContextMenu(trayMenu);
 }
 
 // ---------- wiring ----------

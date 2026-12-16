@@ -142,3 +142,13 @@ test('transport failures do not replay the task, but missing sessions resume wit
     ['hello',null],['retry','sample-session'],['resume','sample-session'],['resume',null]
   ]);
 });
+
+test('the bolt exposes the local model menu without overriding editing or text selection', async t => {
+  const {menu,window} = await boot(t,'win32');
+  assert.ok(menu.find(item=>item.label==='Set up local 4B'));
+  const calls = [];
+  menu.popup = options => calls.push(options.window);
+  for(const params of [{isEditable:true},{selectionText:'existing selection'},{}])
+    window.webContents.emit('context-menu',{},params);
+  assert.deepEqual(calls,[window]);
+});
